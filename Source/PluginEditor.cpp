@@ -1,0 +1,74 @@
+#include "PluginEditor.h"
+
+#if __has_include("BinaryData.h")
+ #include "BinaryData.h"
+#endif
+
+NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProcessor& p)
+    : AudioProcessorEditor (&p),
+      audioProcessor (p),
+      stepGridOverlay (layout, lookAndFeel)
+{
+    setLookAndFeel (&lookAndFeel);
+
+    #if JUCE_MODULE_AVAILABLE_juce_gui_basics && __has_include("BinaryData.h")
+        if (BinaryData::background_main_png != nullptr && BinaryData::background_main_pngSize > 0)
+        {
+            backgroundImage = juce::ImageCache::getFromMemory (BinaryData::background_main_png,
+                                                           BinaryData::background_main_pngSize);
+        }
+    #endif
+
+    addAndMakeVisible (stepGridOverlay);
+
+    stepGridOverlay.setSelectedTrack (audioProcessor.getSelectedTrack());
+
+    for (int t = 0; t < StepGridOverlay::numTracks; ++t)
+        for (int s = 0; s < StepGridOverlay::numSteps; ++s)
+            stepGridOverlay.setStepActive (t, s, audioProcessor.isStepActive (t, s));
+
+    stepGridOverlay.setOnStepToggled ([this] (int trackIndex, int stepIndex, bool isActive)
+    {
+        audioProcessor.setStepActive (trackIndex, stepIndex, isActive);
+    });
+
+    stepGridOverlay.setOnTrackSelected ([this] (int trackIndex)
+    {
+        audioProcessor.setSelectedTrack (trackIndex);
+    });
+
+    setResizable (true, true);
+    setResizeLimits (688, 384, baseWidth * 2, baseHeight * 2);
+    getConstrainer()->setFixedAspectRatio (static_cast<double> (baseWidth) / static_cast<double> (baseHeight));
+    setSize (1376, 768); // 50 % von 2752 x 1536 als handlicher Startwert
+
+    startTimerHz (30);
+}
+
+NeostepX1AudioProcessorEditor::~NeostepX1AudioProcessorEditor()
+{
+    setLookAndFeel (nullptr);
+}
+
+void NeostepX1AudioProcessorEditor::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff0c1018));
+
+    if (backgroundImage.isValid())
+    {
+        g.drawImageWithin (backgroundImage,
+                           0, 0, getWidth(), getHeight(),
+                           juce::RectanglePlacement::stretchToFit);
+    }
+}
+
+void NeostepX1AudioProcessorEditor::resized()
+{
+    stepGridOverlay.setBounds (getLocalBounds());
+}
+
+void NeostepX1AudioProcessorEditor::timerCallback()
+{
+    for (int t = 0; t < StepGridOverlay::numTracks; ++t)
+        stepGridOverlay.setPlayheadStep (t, audioProcessor.getPlayheadStep (t));
+}

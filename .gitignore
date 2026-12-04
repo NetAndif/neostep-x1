@@ -1,0 +1,108 @@
+# Prerequisites
+*.d
+
+# Compiled Object files
+*.slo
+*.lo
+*.o
+*.obj
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Linker files
+*.ilk
+
+# Debugger Files
+*.pdb
+
+# Compiled Dynamic libraries
+*.so
+*.dylib
+*.dll
+*.so.*
+
+# Fortran module files
+*.mod
+*.smod
+
+# Compiled Static libraries
+*.lai
+*.la
+*.a
+*.lib
+
+# Executables
+*.exe
+*.out
+*.app
+
+# Build directories
+[Bb]uild/
+[Bb]uild-*/
+cmake-build-*/
+
+# CMake generated files
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+install_manifest.txt
+compile_commands.json
+
+# Temporary files
+*.tmp
+*.log
+*.bak
+*.swp
+
+# vcpkg
+vcpkg_installed/
+
+# debug information files
+*.dwo
+
+# test output & cache
+Testing/
+.cache/
+
+# Build & CMake
+JuceLibraryCode/
+
+# macOS & Windows Systemdateien
+.DS_Store
+Thumbs.db
+
+# IDE / VS Code
+.vscode/
+*.user
+
+# Audio Plugin Bundles & macOS Debug Symbols
+*.vst3
+*.component
+*.lv2
+*.dSYM/
+
+# Xcode (falls CMake Xcode-Projekte erzeugt)
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+
+# Visual Studio (falls CMake VS-Projekte erzeugt)
+.vs/
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+
+# CMake Presets User-Dateien & Ninja
+CMakeUserPresets.json
+.ninja_deps
+.ninja_log
+build.ninja
+
+# macOS Zusatzdateien
+.AppleDouble
+.LSOverride
+._*

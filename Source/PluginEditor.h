@@ -1,0 +1,31 @@
+#pragma once
+#include <juce_audio_processors/juce_audio_processors.h>
+#include "PluginProcessor.h"
+#include "UI/NeostepLayout.h"
+#include "UI/NeostepLookAndFeel.h"
+#include "UI/StepGridOverlay.h"
+
+class NeostepX1AudioProcessorEditor : public juce::AudioProcessorEditor,
+                                      private juce::Timer
+{
+public:
+    explicit NeostepX1AudioProcessorEditor (NeostepX1AudioProcessor&);
+    ~NeostepX1AudioProcessorEditor() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    void timerCallback() override;
+
+    NeostepX1AudioProcessor& audioProcessor;
+    NeostepLayout layout;
+    NeostepLookAndFeel lookAndFeel;
+    StepGridOverlay stepGridOverlay;
+    juce::Image backgroundImage;
+
+    static constexpr int baseWidth  = 2752;
+    static constexpr int baseHeight = 1536;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NeostepX1AudioProcessorEditor)
+};
