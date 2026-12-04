@@ -70,14 +70,14 @@ public:
     int getPlayheadStep (int trackIndex) const noexcept;
 
     // Transport, Sync & Tempo
-    void setInternalBpm (double newBpm) noexcept;
-    double getInternalBpm() const noexcept;
     void pressPlay() noexcept;
     void pressStop() noexcept;
     void toggleLoop() noexcept;
     void pressRec() noexcept;
     void toggleHostSync() noexcept;
     void tapTempo() noexcept;
+    void setInternalBpm (double newBpm) noexcept;
+    double getInternalBpm() const noexcept;
 
     TransportState getTransportState() const noexcept;
     bool isLoopEnabled() const noexcept;
@@ -88,6 +88,7 @@ public:
 
 private:
     void bumpStateRevision() noexcept;
+    void resetSequenceToStart (int initialPlayheadValue) noexcept;
 
     //==============================================================================
     std::array<std::array<std::atomic<bool>, numSteps>, numTracks> stepActive;
@@ -109,6 +110,11 @@ private:
     double stepProgressSamples = 0.0;
     bool hasStartedOnce = false;
     int64_t lastTapTimeMs = 0;
+
+    bool lastHostPlaying = false;
+    double lastHostPpq = 0.0;
+    double lastHostTimeSec = 0.0;
+    int64_t lastHostTimeSamples = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NeostepX1AudioProcessor)
 };

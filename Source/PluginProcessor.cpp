@@ -94,6 +94,10 @@ void NeostepX1AudioProcessor::prepareToPlay (double sampleRate, int)
 {
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     stepProgressSamples = 0.0;
+    lastHostPlaying = false;
+    lastHostPpq = 0.0;
+    lastHostTimeSec = 0.0;
+    lastHostTimeSamples = 0;
 }
 
 void NeostepX1AudioProcessor::releaseResources()
@@ -121,6 +125,19 @@ bool NeostepX1AudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts
 }
 #endif
 
+void NeostepX1AudioProcessor::resetSequenceToStart (int initialPlayheadValue) noexcept
+{
+    for (auto& p : playheadStep)
+        p.store (initialPlayheadValue, std::memory_order_relaxed);
+
+    for (auto& track : stepFiredInCycle)
+        for (auto& f : track)
+            f.store (false, std::memory_order_relaxed);
+
+    stepProgressSamples = 0.0;
+    hasStartedOnce = false;
+}
+
 void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                                               juce::MidiBuffer& midiMessages)
 {
@@ -134,26 +151,119 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     const bool useHostSync = hostSyncEnabled.load (std::memory_order_acquire);
     double effectiveBpm = internalBpm.load (std::memory_order_relaxed);
-    bool hostAllowsRun = true;
+    bool hostIsPlaying = false;
+    bool hasHostPosition = false;
 
-    if (useHostSync)
+    double currentPpq = 0.0;
+    bool hasPpq = false;
+
+    double currentTimeSec = 0.0;
+    bool hasTimeSec = false;
+
+    int64_t currentTimeSamples = 0;
+    bool hasTimeSamples = false;
+
+    if (auto* playHead = getPlayHead())
     {
-        if (auto* playHead = getPlayHead())
+        if (const auto pos = playHead->getPosition())
         {
-            if (const auto pos = playHead->getPosition())
-            {
-                if (pos->getBpm().hasValue() && *pos->getBpm() > 20.0)
-                    effectiveBpm = *pos->getBpm();
+            hasHostPosition = true;
+            hostIsPlaying = pos->getIsPlaying();
 
-                hostAllowsRun = pos->getIsPlaying();
+            if (pos->getBpm().hasValue() && *pos->getBpm() > 20.0)
+                effectiveBpm = *pos->getBpm();
+
+            if (pos->getPpqPosition().hasValue())
+            {
+                currentPpq = *pos->getPpqPosition();
+                hasPpq = true;
+            }
+
+            if (pos->getTimeInSeconds().hasValue())
+            {
+                currentTimeSec = *pos->getTimeInSeconds();
+                hasTimeSec = true;
+            }
+
+            if (pos->getTimeInSamples().hasValue())
+            {
+                currentTimeSamples = *pos->getTimeInSamples();
+                hasTimeSamples = true;
             }
         }
     }
 
     displayBpm.store (effectiveBpm, std::memory_order_release);
 
-    const auto currentState = transportState.load (std::memory_order_acquire);
-    if (currentState != TransportState::Playing || ! hostAllowsRun)
+    auto currentState = transportState.load (std::memory_order_acquire);
+
+    if (useHostSync && hasHostPosition)
+    {
+        const bool ppqAtZero     = hasPpq && (currentPpq <= 0.001);
+        const bool secAtZero     = hasTimeSec && (currentTimeSec <= 0.001);
+        const bool samplesAtZero = hasTimeSamples && (currentTimeSamples <= 64);
+
+        const bool isAtStart = ppqAtZero || secAtZero || samplesAtZero;
+
+        const bool movedBackToStart =
+            (hasPpq && ppqAtZero && lastHostPpq > 0.001)
+         || (hasTimeSec && secAtZero && lastHostTimeSec > 0.001)
+         || (hasTimeSamples && samplesAtZero && lastHostTimeSamples > 64);
+
+        // 1. Rücksprung auf Anfang
+        if (movedBackToStart || (! hostIsPlaying && isAtStart && currentState == TransportState::Paused))
+        {
+            resetSequenceToStart (-1);
+
+            if (! hostIsPlaying)
+            {
+                currentState = TransportState::Stopped;
+                transportState.store (TransportState::Stopped, std::memory_order_release);
+                recordingActive.store (false, std::memory_order_release);
+            }
+            else
+            {
+                hasStartedOnce = true;
+            }
+        }
+        // 2. Host läuft bzw. wechselt auf Play -> sauber auf Playing setzen
+        else if (hostIsPlaying && (! lastHostPlaying || currentState != TransportState::Playing))
+        {
+            if (! hasStartedOnce || isAtStart || currentState == TransportState::Stopped)
+            {
+                resetSequenceToStart (-1);
+                hasStartedOnce = true;
+            }
+
+            currentState = TransportState::Playing;
+            transportState.store (TransportState::Playing, std::memory_order_release);
+
+            if (recArmed.load (std::memory_order_acquire))
+                recordingActive.store (true, std::memory_order_release);
+        }
+        // 3. Host pausiert Wiedergabe
+        else if (! hostIsPlaying && lastHostPlaying)
+        {
+            recordingActive.store (false, std::memory_order_release);
+
+            if (currentState == TransportState::Playing)
+            {
+                currentState = TransportState::Paused;
+                transportState.store (TransportState::Paused, std::memory_order_release);
+            }
+        }
+
+        lastHostPlaying = hostIsPlaying;
+        if (hasPpq)         lastHostPpq = currentPpq;
+        if (hasTimeSec)     lastHostTimeSec = currentTimeSec;
+        if (hasTimeSamples) lastHostTimeSamples = currentTimeSamples;
+    }
+
+    const bool shouldAdvance = useHostSync
+        ? (hostIsPlaying && currentState == TransportState::Playing)
+        : (currentState == TransportState::Playing);
+
+    if (! shouldAdvance)
         return;
 
     const double samplesPerBeat = (currentSampleRate * 60.0) / juce::jmax (20.0, effectiveBpm);
@@ -296,19 +406,6 @@ void NeostepX1AudioProcessor::setStateInformation (const void* data, int sizeInB
     }
 }
 
-void NeostepX1AudioProcessor::setInternalBpm (double newBpm) noexcept
-{
-    const double clamped = juce::jlimit (20.0, 300.0, newBpm);
-    internalBpm.store (clamped, std::memory_order_release);
-    hostSyncEnabled.store (false, std::memory_order_release);
-    displayBpm.store (clamped, std::memory_order_release);
-}
-
-double NeostepX1AudioProcessor::getInternalBpm() const noexcept
-{
-    return internalBpm.load (std::memory_order_acquire);
-}
-
 void NeostepX1AudioProcessor::bumpStateRevision() noexcept
 {
     stateRevision.fetch_add (1, std::memory_order_release);
@@ -392,12 +489,7 @@ void NeostepX1AudioProcessor::pressPlay() noexcept
     {
         if (! hasStartedOnce)
         {
-            for (auto& p : playheadStep)
-                p.store (-1, std::memory_order_relaxed);
-            for (auto& track : stepFiredInCycle)
-                for (auto& f : track)
-                    f.store (false, std::memory_order_relaxed);
-            stepProgressSamples = 0.0;
+            resetSequenceToStart (-1);
             hasStartedOnce = true;
         }
 
@@ -418,17 +510,9 @@ void NeostepX1AudioProcessor::pressStop() noexcept
     }
     else
     {
-        // Bereits pausiert oder gestoppt -> Return to Zero (Step 1 / Index 0)
         transportState.store (TransportState::Stopped, std::memory_order_release);
         recordingActive.store (false, std::memory_order_release);
-        stepProgressSamples = 0.0;
-        hasStartedOnce = false;
-
-        for (auto& p : playheadStep)
-            p.store (0, std::memory_order_relaxed);
-        for (auto& track : stepFiredInCycle)
-            for (auto& f : track)
-                f.store (false, std::memory_order_relaxed);
+        resetSequenceToStart (-1);
     }
 }
 
@@ -484,6 +568,19 @@ void NeostepX1AudioProcessor::tapTempo() noexcept
     lastTapTimeMs = nowMs;
     hostSyncEnabled.store (false, std::memory_order_release);
     displayBpm.store (internalBpm.load (std::memory_order_relaxed), std::memory_order_release);
+}
+
+void NeostepX1AudioProcessor::setInternalBpm (double newBpm) noexcept
+{
+    const double clamped = juce::jlimit (20.0, 300.0, newBpm);
+    internalBpm.store (clamped, std::memory_order_release);
+    hostSyncEnabled.store (false, std::memory_order_release);
+    displayBpm.store (clamped, std::memory_order_release);
+}
+
+double NeostepX1AudioProcessor::getInternalBpm() const noexcept
+{
+    return internalBpm.load (std::memory_order_acquire);
 }
 
 NeostepX1AudioProcessor::TransportState NeostepX1AudioProcessor::getTransportState() const noexcept
