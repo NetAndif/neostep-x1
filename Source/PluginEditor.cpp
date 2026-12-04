@@ -7,7 +7,8 @@
 NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProcessor& p)
     : AudioProcessorEditor (&p),
       audioProcessor (p),
-      stepGridOverlay (layout, lookAndFeel)
+      stepGridOverlay (layout, lookAndFeel),
+      transportOverlay (audioProcessor, layout, lookAndFeel)
 {
     setLookAndFeel (&lookAndFeel);
 
@@ -20,6 +21,7 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
     #endif
 
     addAndMakeVisible (stepGridOverlay);
+    addAndMakeVisible (transportOverlay);
 
     stepGridOverlay.setSelectedTrack (audioProcessor.getSelectedTrack());
 
@@ -64,11 +66,46 @@ void NeostepX1AudioProcessorEditor::paint (juce::Graphics& g)
 
 void NeostepX1AudioProcessorEditor::resized()
 {
-    stepGridOverlay.setBounds (getLocalBounds());
+    const auto bounds = getLocalBounds();
+    stepGridOverlay.setBounds (bounds);
+    transportOverlay.setBounds (bounds);
 }
 
 void NeostepX1AudioProcessorEditor::timerCallback()
 {
     for (int t = 0; t < StepGridOverlay::numTracks; ++t)
         stepGridOverlay.setPlayheadStep (t, audioProcessor.getPlayheadStep (t));
+
+    const auto rev = audioProcessor.getStateRevision();
+    if (rev != lastSyncedRevision)
+    {
+        lastSyncedRevision = rev;
+        stepGridOverlay.setSelectedTrack (audioProcessor.getSelectedTrack());
+
+        for (int t = 0; t < StepGridOverlay::numTracks; ++t)
+            for (int s = 0; s < StepGridOverlay::numSteps; ++s)
+                stepGridOverlay.setStepActive (t, s, audioProcessor.isStepActive (t, s));
+    }
+
+    const auto state      = audioProcessor.getTransportState();
+    const bool needsBlink = (state == NeostepX1AudioProcessor::TransportState::Paused)
+                         || audioProcessor.isRecArmed();
+
+    if (needsBlink)
+    {
+        ++blinkTicks;
+        if (blinkTicks >= 14)
+        {
+            blinkTicks = 0;
+            blinkPhase = ! blinkPhase;
+        }
+    }
+    else
+    {
+        blinkTicks = 0;
+        blinkPhase = true;
+    }
+
+    transportOverlay.setBlinkOn (blinkPhase);
+    transportOverlay.refreshFromProcessor();
 }

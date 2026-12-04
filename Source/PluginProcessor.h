@@ -3,6 +3,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <atomic>
+#include <cstdint>
 
 class NeostepX1AudioProcessor : public juce::AudioProcessor
 {
@@ -10,8 +11,17 @@ public:
     static constexpr int numTracks = 4;
     static constexpr int numSteps  = 32;
 
+    enum class TransportState
+    {
+        Stopped,
+        Playing,
+        Paused
+    };
+
     NeostepX1AudioProcessor();
     ~NeostepX1AudioProcessor() override;
+
+    uint64_t getStateRevision() const noexcept;
 
     //==============================================================================
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -51,20 +61,54 @@ public:
     void setStepActive (int trackIndex, int stepIndex, bool active) noexcept;
     bool isStepActive (int trackIndex, int stepIndex) const noexcept;
 
+    void setTrackLength (int trackIndex, int length) noexcept;
+    int getTrackLength (int trackIndex) const noexcept;
+
     void setSelectedTrack (int trackIndex) noexcept;
     int getSelectedTrack() const noexcept;
 
     int getPlayheadStep (int trackIndex) const noexcept;
 
+    // Transport, Sync & Tempo
+    void setInternalBpm (double newBpm) noexcept;
+    double getInternalBpm() const noexcept;
+    void pressPlay() noexcept;
+    void pressStop() noexcept;
+    void toggleLoop() noexcept;
+    void pressRec() noexcept;
+    void toggleHostSync() noexcept;
+    void tapTempo() noexcept;
+
+    TransportState getTransportState() const noexcept;
+    bool isLoopEnabled() const noexcept;
+    bool isRecArmed() const noexcept;
+    bool isRecording() const noexcept;
+    bool isHostSyncEnabled() const noexcept;
+    double getDisplayBpm() const noexcept;
+
 private:
+    void bumpStateRevision() noexcept;
+
     //==============================================================================
     std::array<std::array<std::atomic<bool>, numSteps>, numTracks> stepActive;
+    std::array<std::array<std::atomic<bool>, numSteps>, numTracks> stepFiredInCycle;
+    std::array<std::atomic<int>, numTracks> trackLength;
     std::array<std::atomic<int>, numTracks> playheadStep;
     std::atomic<int> selectedTrack { 0 };
+    std::atomic<uint64_t> stateRevision { 1 };
+
+    std::atomic<TransportState> transportState { TransportState::Stopped };
+    std::atomic<bool> loopEnabled { true };
+    std::atomic<bool> recArmed { false };
+    std::atomic<bool> recordingActive { false };
+    std::atomic<bool> hostSyncEnabled { true };
+    std::atomic<double> internalBpm { 120.0 };
+    std::atomic<double> displayBpm { 120.0 };
 
     double currentSampleRate = 44100.0;
-    double bpm = 120.0;
     double stepProgressSamples = 0.0;
+    bool hasStartedOnce = false;
+    int64_t lastTapTimeMs = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (NeostepX1AudioProcessor)
 };

@@ -1,9 +1,11 @@
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <cstdint>
 #include "PluginProcessor.h"
 #include "UI/NeostepLayout.h"
 #include "UI/NeostepLookAndFeel.h"
 #include "UI/StepGridOverlay.h"
+#include "UI/TransportOverlay.h"
 
 class NeostepX1AudioProcessorEditor : public juce::AudioProcessorEditor,
                                       private juce::Timer
@@ -22,7 +24,12 @@ private:
     NeostepLayout layout;
     NeostepLookAndFeel lookAndFeel;
     StepGridOverlay stepGridOverlay;
+    TransportOverlay transportOverlay;
     juce::Image backgroundImage;
+
+    uint64_t lastSyncedRevision = 0;
+    int blinkTicks = 0;
+    bool blinkPhase = true;
 
     static constexpr int baseWidth  = 2752;
     static constexpr int baseHeight = 1536;
