@@ -148,7 +148,7 @@ public:
 
         // RECORDING MODE (STEP | LIVE | DUB | OVWR) — nur Beschriftungsfarbe schalten
         const auto activeRecMode = audioProcessor.getRecordMode();
-        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (10.0f, 20.0f * sy)));
+        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (10.0f, 24.0f * sy)));
 
         auto drawRecModeText = [&] (juce::Rectangle<float> baseRect,
                                     const juce::String& text,

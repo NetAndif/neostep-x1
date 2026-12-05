@@ -354,7 +354,7 @@ private:
     {
         const float stepFontH  = juce::jmax (16.0f, 32.0f * sx);
         const float trackFontH = juce::jmax (18.0f, 26.0f * sx);
-        const float modeFontH  = juce::jmax (12.0f, 18.0f * sx);
+        const float modeFontH  = juce::jmax (12.0f, 24.0f * sx);
 
         for (int t = 0; t < numTracks; ++t)
         {
@@ -426,10 +426,10 @@ private:
             g.setFont (lookAndFeel.getRajdhaniFont (trackFontH));
             g.setColour (juce::Colour (0xccffffff));
             const juce::String rangeLabel = (idx == 0) ? "1-16" : "17-32";
-            g.drawText ("T" + juce::String (selectedTrack + 1) + "\n" + rangeLabel,
-                        selRect,
+            g.drawFittedText ("T" + juce::String (selectedTrack + 1) + "\n" + rangeLabel,
+                        selRect.toNearestInt(),
                         juce::Justification::centred,
-                        false);
+                        2);
 
             // Steps 1..16 bzw. 17..32 des ausgewählten Tracks zeichnen
             g.setFont (lookAndFeel.getRajdhaniFont (stepFontH));

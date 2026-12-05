@@ -168,7 +168,7 @@ private:
         const juce::Colour dimCol   (0xff6e7781);
         const juce::Colour barBg    (0xff141b26);
 
-        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (10.0f, 18.0f * sy)));
+        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (10.0f, 24.0f * sy)));
         const auto tabs = getTabRects (panelRect, sy);
 
         for (size_t i = 0; i < allTabs.size(); ++i)
@@ -232,7 +232,7 @@ private:
             g.fillRoundedRectangle (fillRect, 3.0f);
 
             g.setColour (whiteCol);
-            g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (9.0f, 14.0f * sy)));
+            g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (10.0f, 24.0f * sy)));
             g.drawText (valueLabel, cell.reduced (2.0f), juce::Justification::centred, false);
         }
     }
