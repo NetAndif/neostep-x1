@@ -6,6 +6,7 @@
 #include "UI/NeostepLookAndFeel.h"
 #include "UI/StepGridOverlay.h"
 #include "UI/TransportOverlay.h"
+#include "UI/ParameterLanesOverlay.h"
 
 class NeostepX1AudioProcessorEditor : public juce::AudioProcessorEditor,
                                       private juce::Timer
@@ -25,6 +26,7 @@ private:
     NeostepLookAndFeel lookAndFeel;
     StepGridOverlay stepGridOverlay;
     TransportOverlay transportOverlay;
+    ParameterLanesOverlay parameterLanesOverlay;
     juce::Image backgroundImage;
 
     uint64_t lastSyncedRevision = 0;

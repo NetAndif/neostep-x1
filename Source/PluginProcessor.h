@@ -18,6 +18,14 @@ public:
         Paused
     };
 
+    enum class RecordMode
+    {
+        Step,
+        Live,
+        Dub,
+        Overwrite
+    };
+
     NeostepX1AudioProcessor();
     ~NeostepX1AudioProcessor() override;
 
@@ -67,9 +75,25 @@ public:
     void setSelectedTrack (int trackIndex) noexcept;
     int getSelectedTrack() const noexcept;
 
+    void setTrackPitchMode (int trackIndex, bool pitchMode) noexcept;
+    void toggleTrackPitchMode (int trackIndex) noexcept;
+    bool isTrackPitchMode (int trackIndex) const noexcept;
+
+    void setStepPitch (int trackIndex, int stepIndex, int midiNote) noexcept;
+    int getStepPitch (int trackIndex, int stepIndex) const noexcept;
+
+    void setStepVelocity (int trackIndex, int stepIndex, int velocity) noexcept;
+    int getStepVelocity (int trackIndex, int stepIndex) const noexcept;
+
+    void setStepGate (int trackIndex, int stepIndex, float gate) noexcept;
+    float getStepGate (int trackIndex, int stepIndex) const noexcept;
+
+    void setStepProb (int trackIndex, int stepIndex, float prob) noexcept;
+    float getStepProb (int trackIndex, int stepIndex) const noexcept;
+
     int getPlayheadStep (int trackIndex) const noexcept;
 
-    // Transport, Sync & Tempo
+    // Transport, Sync, Tempo & Recording-Modi
     void pressPlay() noexcept;
     void pressStop() noexcept;
     void toggleLoop() noexcept;
@@ -79,6 +103,10 @@ public:
     void setInternalBpm (double newBpm) noexcept;
     double getInternalBpm() const noexcept;
 
+    void setRecordMode (RecordMode mode) noexcept;
+    void cycleRecordMode() noexcept;
+    RecordMode getRecordMode() const noexcept;
+
     TransportState getTransportState() const noexcept;
     bool isLoopEnabled() const noexcept;
     bool isRecArmed() const noexcept;
@@ -87,18 +115,41 @@ public:
     double getDisplayBpm() const noexcept;
 
 private:
+    struct PendingNoteOff
+    {
+        bool active = false;
+        int channel = 1;
+        int noteNumber = 60;
+        int remainingSamples = 0;
+    };
+
     void bumpStateRevision() noexcept;
     void resetSequenceToStart (int initialPlayheadValue) noexcept;
+    void flushPendingNoteOffs (juce::MidiBuffer& midiMessages, int sampleOffset) noexcept;
 
     //==============================================================================
     std::array<std::array<std::atomic<bool>, numSteps>, numTracks> stepActive;
     std::array<std::array<std::atomic<bool>, numSteps>, numTracks> stepFiredInCycle;
+    std::array<std::array<std::atomic<int>, numSteps>, numTracks> stepPitch;
+    std::array<std::array<std::atomic<int>, numSteps>, numTracks> stepVelocity;
+    std::array<std::array<std::atomic<float>, numSteps>, numTracks> stepGate;
+    std::array<std::array<std::atomic<float>, numSteps>, numTracks> stepProb;
+
     std::array<std::atomic<int>, numTracks> trackLength;
+    std::array<std::atomic<bool>, numTracks> trackPitchMode;
+    std::array<std::atomic<bool>, numTracks> liveClearedTrackInCycle;
     std::array<std::atomic<int>, numTracks> playheadStep;
+
+    std::array<PendingNoteOff, 32> pendingNoteOffs {};
+    std::atomic<bool> needsAllNotesOff { false };
+    juce::Random stepRandom;
+
     std::atomic<int> selectedTrack { 0 };
     std::atomic<uint64_t> stateRevision { 1 };
 
     std::atomic<TransportState> transportState { TransportState::Stopped };
+    std::atomic<RecordMode> recordMode { RecordMode::Live };
+    std::atomic<int> stepRecordCursor { 0 };
     std::atomic<bool> loopEnabled { true };
     std::atomic<bool> recArmed { false };
     std::atomic<bool> recordingActive { false };

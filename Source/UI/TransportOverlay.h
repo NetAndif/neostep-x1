@@ -33,26 +33,29 @@ public:
 
     void refreshFromProcessor()
     {
-        const auto state = audioProcessor.getTransportState();
-        const bool loop  = audioProcessor.isLoopEnabled();
-        const bool arm   = audioProcessor.isRecArmed();
-        const bool rec   = audioProcessor.isRecording();
-        const bool host  = audioProcessor.isHostSyncEnabled();
-        const double bpm = audioProcessor.getDisplayBpm();
+        const auto state   = audioProcessor.getTransportState();
+        const bool loop    = audioProcessor.isLoopEnabled();
+        const bool arm     = audioProcessor.isRecArmed();
+        const bool rec     = audioProcessor.isRecording();
+        const bool host    = audioProcessor.isHostSyncEnabled();
+        const double bpm   = audioProcessor.getDisplayBpm();
+        const auto recMode = audioProcessor.getRecordMode();
 
         if (state != lastState
             || loop != lastLoop
             || arm != lastArm
             || rec != lastRec
             || host != lastHost
-            || std::abs (bpm - lastBpm) >= 0.05)
+            || std::abs (bpm - lastBpm) >= 0.05
+            || recMode != lastRecMode)
         {
-            lastState = state;
-            lastLoop  = loop;
-            lastArm   = arm;
-            lastRec   = rec;
-            lastHost  = host;
-            lastBpm   = bpm;
+            lastState   = state;
+            lastLoop    = loop;
+            lastArm     = arm;
+            lastRec     = rec;
+            lastHost    = host;
+            lastBpm     = bpm;
+            lastRecMode = recMode;
             repaint();
         }
     }
@@ -78,13 +81,17 @@ public:
 
         const juce::Point<float> pt (static_cast<float> (x), static_cast<float> (y));
 
-        return layout.scaleRect (layout.playButton, w, h).contains (pt)
-            || layout.scaleRect (layout.stopButton, w, h).contains (pt)
-            || layout.scaleRect (layout.pausButton, w, h).contains (pt)
-            || layout.scaleRect (layout.recButton,  w, h).contains (pt)
-            || layout.scaleRect (layout.bpmBox,     w, h).contains (pt)
-            || layout.scaleRect (layout.tapButton,  w, h).contains (pt)
-            || layout.scaleRect (layout.syncButton, w, h).contains (pt);
+        return layout.scaleRect (layout.playButton,    w, h).contains (pt)
+            || layout.scaleRect (layout.stopButton,    w, h).contains (pt)
+            || layout.scaleRect (layout.pausButton,    w, h).contains (pt)
+            || layout.scaleRect (layout.recButton,     w, h).contains (pt)
+            || layout.scaleRect (layout.recStepButton, w, h).contains (pt)
+            || layout.scaleRect (layout.recLiveButton, w, h).contains (pt)
+            || layout.scaleRect (layout.recDubButton,  w, h).contains (pt)
+            || layout.scaleRect (layout.recOvwrButton, w, h).contains (pt)
+            || layout.scaleRect (layout.bpmBox,        w, h).contains (pt)
+            || layout.scaleRect (layout.tapButton,     w, h).contains (pt)
+            || layout.scaleRect (layout.syncButton,    w, h).contains (pt);
     }
 
     void paint (juce::Graphics& g) override
@@ -138,6 +145,24 @@ public:
             g.setColour (recAct ? redCol : (blinkOn ? redCol.withAlpha (0.75f) : redCol.withAlpha (0.25f)));
             g.drawRoundedRectangle (recRect.reduced (2.0f * sx), 6.0f * sx, 1.5f * sx);
         }
+
+        // RECORDING MODE (STEP | LIVE | DUB | OVWR) — nur Beschriftungsfarbe schalten
+        const auto activeRecMode = audioProcessor.getRecordMode();
+        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (10.0f, 20.0f * sy)));
+
+        auto drawRecModeText = [&] (juce::Rectangle<float> baseRect,
+                                    const juce::String& text,
+                                    NeostepX1AudioProcessor::RecordMode mode)
+        {
+            const auto r = layout.scaleRect (baseRect, w, h);
+            g.setColour (activeRecMode == mode ? redCol : idleCol);
+            g.drawText (text, r, juce::Justification::centred, false);
+        };
+
+        drawRecModeText (layout.recStepButton, "STEP", NeostepX1AudioProcessor::RecordMode::Step);
+        drawRecModeText (layout.recLiveButton, "LIVE", NeostepX1AudioProcessor::RecordMode::Live);
+        drawRecModeText (layout.recDubButton,  "DUB",  NeostepX1AudioProcessor::RecordMode::Dub);
+        drawRecModeText (layout.recOvwrButton, "OVWR", NeostepX1AudioProcessor::RecordMode::Overwrite);
 
         // Tempo-Anzeige (ausblenden, solange das Eingabefeld offen ist)
         if (bpmEditor == nullptr)
@@ -197,6 +222,26 @@ public:
         else if (layout.scaleRect (layout.recButton, w, h).contains (pos))
         {
             audioProcessor.pressRec();
+            repaint();
+        }
+        else if (layout.scaleRect (layout.recStepButton, w, h).contains (pos))
+        {
+            audioProcessor.setRecordMode (NeostepX1AudioProcessor::RecordMode::Step);
+            repaint();
+        }
+        else if (layout.scaleRect (layout.recLiveButton, w, h).contains (pos))
+        {
+            audioProcessor.setRecordMode (NeostepX1AudioProcessor::RecordMode::Live);
+            repaint();
+        }
+        else if (layout.scaleRect (layout.recDubButton, w, h).contains (pos))
+        {
+            audioProcessor.setRecordMode (NeostepX1AudioProcessor::RecordMode::Dub);
+            repaint();
+        }
+        else if (layout.scaleRect (layout.recOvwrButton, w, h).contains (pos))
+        {
+            audioProcessor.setRecordMode (NeostepX1AudioProcessor::RecordMode::Overwrite);
             repaint();
         }
         else if (layout.scaleRect (layout.bpmBox, w, h).contains (pos))
@@ -357,6 +402,7 @@ private:
     double bpmDragAccumDelta = 0.0;
 
     NeostepX1AudioProcessor::TransportState lastState = NeostepX1AudioProcessor::TransportState::Stopped;
+    NeostepX1AudioProcessor::RecordMode lastRecMode = NeostepX1AudioProcessor::RecordMode::Live;
     bool lastLoop = true;
     bool lastArm  = false;
     bool lastRec  = false;

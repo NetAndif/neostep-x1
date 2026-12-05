@@ -1,5 +1,27 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <cmath>
+
+namespace
+{
+    juce::String buildIntCsv (const std::array<std::atomic<int>, NeostepX1AudioProcessor::numSteps>& arr)
+    {
+        juce::StringArray tokens;
+        tokens.ensureStorageAllocated (NeostepX1AudioProcessor::numSteps);
+        for (int s = 0; s < NeostepX1AudioProcessor::numSteps; ++s)
+            tokens.add (juce::String (arr[static_cast<size_t> (s)].load (std::memory_order_relaxed)));
+        return tokens.joinIntoString (",");
+    }
+
+    juce::String buildFloatCsv (const std::array<std::atomic<float>, NeostepX1AudioProcessor::numSteps>& arr)
+    {
+        juce::StringArray tokens;
+        tokens.ensureStorageAllocated (NeostepX1AudioProcessor::numSteps);
+        for (int s = 0; s < NeostepX1AudioProcessor::numSteps; ++s)
+            tokens.add (juce::String (arr[static_cast<size_t> (s)].load (std::memory_order_relaxed), 3));
+        return tokens.joinIntoString (",");
+    }
+}
 
 NeostepX1AudioProcessor::NeostepX1AudioProcessor()
 #ifndef JucePlugin_PreferredChannelConfigurations
@@ -21,11 +43,33 @@ NeostepX1AudioProcessor::NeostepX1AudioProcessor()
         for (auto& f : track)
             f.store (false, std::memory_order_relaxed);
 
+    for (auto& track : stepPitch)
+        for (auto& p : track)
+            p.store (60, std::memory_order_relaxed);
+
+    for (auto& track : stepVelocity)
+        for (auto& v : track)
+            v.store (100, std::memory_order_relaxed);
+
+    for (auto& track : stepGate)
+        for (auto& g : track)
+            g.store (0.5f, std::memory_order_relaxed);
+
+    for (auto& track : stepProb)
+        for (auto& pr : track)
+            pr.store (1.0f, std::memory_order_relaxed);
+
     for (auto& p : playheadStep)
         p.store (-1, std::memory_order_relaxed);
 
     for (auto& len : trackLength)
         len.store (16, std::memory_order_relaxed);
+
+    for (auto& pm : trackPitchMode)
+        pm.store (false, std::memory_order_relaxed);
+
+    for (auto& c : liveClearedTrackInCycle)
+        c.store (false, std::memory_order_relaxed);
 }
 
 NeostepX1AudioProcessor::~NeostepX1AudioProcessor() = default;
@@ -40,7 +84,7 @@ bool NeostepX1AudioProcessor::acceptsMidi() const
    #if JucePlugin_WantsMidiInput
     return true;
    #else
-    return false;
+    return true;
    #endif
 }
 
@@ -98,6 +142,14 @@ void NeostepX1AudioProcessor::prepareToPlay (double sampleRate, int)
     lastHostPpq = 0.0;
     lastHostTimeSec = 0.0;
     lastHostTimeSamples = 0;
+
+    for (auto& c : liveClearedTrackInCycle)
+        c.store (false, std::memory_order_relaxed);
+
+    for (auto& p : pendingNoteOffs)
+        p.active = false;
+
+    needsAllNotesOff.store (false, std::memory_order_relaxed);
 }
 
 void NeostepX1AudioProcessor::releaseResources()
@@ -125,6 +177,18 @@ bool NeostepX1AudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts
 }
 #endif
 
+void NeostepX1AudioProcessor::flushPendingNoteOffs (juce::MidiBuffer& midiMessages, int sampleOffset) noexcept
+{
+    for (auto& p : pendingNoteOffs)
+    {
+        if (p.active)
+        {
+            midiMessages.addEvent (juce::MidiMessage::noteOff (p.channel, p.noteNumber), sampleOffset);
+            p.active = false;
+        }
+    }
+}
+
 void NeostepX1AudioProcessor::resetSequenceToStart (int initialPlayheadValue) noexcept
 {
     for (auto& p : playheadStep)
@@ -134,8 +198,13 @@ void NeostepX1AudioProcessor::resetSequenceToStart (int initialPlayheadValue) no
         for (auto& f : track)
             f.store (false, std::memory_order_relaxed);
 
+    for (auto& c : liveClearedTrackInCycle)
+        c.store (false, std::memory_order_relaxed);
+
+    stepRecordCursor.store (0, std::memory_order_relaxed);
     stepProgressSamples = 0.0;
     hasStartedOnce = false;
+    needsAllNotesOff.store (true, std::memory_order_release);
 }
 
 void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
@@ -143,11 +212,35 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 {
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
+
+    juce::MidiBuffer incomingMidi;
+    incomingMidi.swapWith (midiMessages);
     midiMessages.clear();
 
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0)
         return;
+
+    if (needsAllNotesOff.exchange (false, std::memory_order_acq_rel))
+        flushPendingNoteOffs (midiMessages, 0);
+
+    // Ausstehende Note-Offs aus vorherigen Audio-Blöcken abarbeiten
+    for (auto& p : pendingNoteOffs)
+    {
+        if (! p.active)
+            continue;
+
+        if (p.remainingSamples < numSamples)
+        {
+            midiMessages.addEvent (juce::MidiMessage::noteOff (p.channel, p.noteNumber),
+                                  juce::jmax (0, p.remainingSamples));
+            p.active = false;
+        }
+        else
+        {
+            p.remainingSamples -= numSamples;
+        }
+    }
 
     const bool useHostSync = hostSyncEnabled.load (std::memory_order_acquire);
     double effectiveBpm = internalBpm.load (std::memory_order_relaxed);
@@ -214,6 +307,7 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         if (movedBackToStart || (! hostIsPlaying && isAtStart && currentState == TransportState::Paused))
         {
             resetSequenceToStart (-1);
+            flushPendingNoteOffs (midiMessages, 0);
 
             if (! hostIsPlaying)
             {
@@ -232,6 +326,7 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             if (! hasStartedOnce || isAtStart || currentState == TransportState::Stopped)
             {
                 resetSequenceToStart (-1);
+                flushPendingNoteOffs (midiMessages, 0);
                 hasStartedOnce = true;
             }
 
@@ -245,6 +340,7 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         else if (! hostIsPlaying && lastHostPlaying)
         {
             recordingActive.store (false, std::memory_order_release);
+            flushPendingNoteOffs (midiMessages, 0);
 
             if (currentState == TransportState::Playing)
             {
@@ -262,6 +358,64 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const bool shouldAdvance = useHostSync
         ? (hostIsPlaying && currentState == TransportState::Playing)
         : (currentState == TransportState::Playing);
+
+    const auto activeMode    = recordMode.load (std::memory_order_acquire);
+    const bool isRecNow      = recordingActive.load (std::memory_order_acquire);
+    const int targetTrack    = juce::jlimit (0, numTracks - 1, selectedTrack.load (std::memory_order_acquire));
+    const auto stTarget      = static_cast<size_t> (targetTrack);
+    const int targetLen      = juce::jlimit (1, numSteps, trackLength[stTarget].load (std::memory_order_relaxed));
+    const bool isPitchTarget = trackPitchMode[stTarget].load (std::memory_order_acquire);
+
+    // Eingehende MIDI-Noten für STEP / LIVE / DUB / OVWR auswerten
+    for (const auto metadata : incomingMidi)
+    {
+        const auto msg = metadata.getMessage();
+        if (! msg.isNoteOn())
+            continue;
+
+        const int incomingNote = juce::jlimit (0, 127, msg.getNoteNumber());
+        const int incomingVel  = juce::jlimit (1, 127, static_cast<int> (msg.getVelocity()));
+
+        if (activeMode == RecordMode::Step)
+        {
+            const int cursor = juce::jlimit (0, targetLen - 1, stepRecordCursor.load (std::memory_order_relaxed));
+            const auto ss = static_cast<size_t> (cursor);
+
+            stepActive[stTarget][ss].store (true, std::memory_order_relaxed);
+            stepFiredInCycle[stTarget][ss].store (true, std::memory_order_relaxed);
+            if (isPitchTarget)
+                stepPitch[stTarget][ss].store (incomingNote, std::memory_order_relaxed);
+            stepVelocity[stTarget][ss].store (incomingVel, std::memory_order_relaxed);
+
+            playheadStep[stTarget].store (cursor, std::memory_order_relaxed);
+            stepRecordCursor.store ((cursor + 1) % targetLen, std::memory_order_relaxed);
+            bumpStateRevision();
+        }
+        else if (shouldAdvance && isRecNow)
+        {
+            int targetStep = playheadStep[stTarget].load (std::memory_order_relaxed);
+            if (targetStep < 0)
+                targetStep = 0;
+            targetStep = juce::jlimit (0, targetLen - 1, targetStep);
+            const auto ss = static_cast<size_t> (targetStep);
+
+            if (activeMode == RecordMode::Live && ! liveClearedTrackInCycle[stTarget].load (std::memory_order_relaxed))
+            {
+                for (int s = 0; s < targetLen; ++s)
+                    stepActive[stTarget][static_cast<size_t> (s)].store (false, std::memory_order_relaxed);
+
+                liveClearedTrackInCycle[stTarget].store (true, std::memory_order_relaxed);
+            }
+
+            stepActive[stTarget][ss].store (true, std::memory_order_relaxed);
+            stepFiredInCycle[stTarget][ss].store (true, std::memory_order_relaxed);
+            if (isPitchTarget)
+                stepPitch[stTarget][ss].store (incomingNote, std::memory_order_relaxed);
+            stepVelocity[stTarget][ss].store (incomingVel, std::memory_order_relaxed);
+
+            bumpStateRevision();
+        }
+    }
 
     if (! shouldAdvance)
         return;
@@ -290,6 +444,7 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                         nextStep = 0;
                         for (auto& f : stepFiredInCycle[st])
                             f.store (false, std::memory_order_relaxed);
+                        liveClearedTrackInCycle[st].store (false, std::memory_order_relaxed);
                         anyTrackStillRunning = true;
                     }
                     else
@@ -304,17 +459,61 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 }
 
                 const auto ss = static_cast<size_t> (nextStep);
+
+                if (t == targetTrack && activeMode == RecordMode::Overwrite && recordingActive.load (std::memory_order_acquire))
+                    stepActive[st][ss].store (false, std::memory_order_relaxed);
+
                 playheadStep[st].store (nextStep, std::memory_order_relaxed);
 
                 const bool alreadyFired = stepFiredInCycle[st][ss].load (std::memory_order_relaxed);
                 if (! alreadyFired && stepActive[st][ss].load (std::memory_order_relaxed))
                 {
                     stepFiredInCycle[st][ss].store (true, std::memory_order_relaxed);
-                    const int noteNumber  = 36 + t;
+
+                    const float prob = juce::jlimit (0.0f, 1.0f, stepProb[st][ss].load (std::memory_order_relaxed));
+                    if (prob <= 0.0f || (prob < 1.0f && stepRandom.nextFloat() >= prob))
+                        continue;
+
+                    const bool isPitch = trackPitchMode[st].load (std::memory_order_acquire);
+                    const int noteNumber = isPitch
+                        ? stepPitch[st][ss].load (std::memory_order_relaxed)
+                        : (36 + t);
+                    const int velocity = juce::jlimit (1, 127, stepVelocity[st][ss].load (std::memory_order_relaxed));
+                    const float gateRatio = juce::jlimit (0.05f, 1.0f, stepGate[st][ss].load (std::memory_order_relaxed));
+                    const int gateSamples = juce::jmax (1, static_cast<int> (std::round (samplesPerStep * gateRatio)));
                     const int midiChannel = t + 1;
-                    midiMessages.addEvent (juce::MidiMessage::noteOn (midiChannel, noteNumber, (juce::uint8) 100), sample);
-                    midiMessages.addEvent (juce::MidiMessage::noteOff (midiChannel, noteNumber),
-                                          juce::jmin (numSamples - 1, sample + 128));
+
+                    // Falls dieselbe Note auf diesem Kanal noch klingt, zuerst sauber beenden
+                    for (auto& p : pendingNoteOffs)
+                    {
+                        if (p.active && p.channel == midiChannel && p.noteNumber == noteNumber)
+                        {
+                            midiMessages.addEvent (juce::MidiMessage::noteOff (p.channel, p.noteNumber), sample);
+                            p.active = false;
+                        }
+                    }
+
+                    midiMessages.addEvent (juce::MidiMessage::noteOn (midiChannel, noteNumber, static_cast<juce::uint8> (velocity)), sample);
+
+                    const int noteOffSample = sample + gateSamples;
+                    if (noteOffSample < numSamples)
+                    {
+                        midiMessages.addEvent (juce::MidiMessage::noteOff (midiChannel, noteNumber), noteOffSample);
+                    }
+                    else
+                    {
+                        for (auto& p : pendingNoteOffs)
+                        {
+                            if (! p.active)
+                            {
+                                p.active = true;
+                                p.channel = midiChannel;
+                                p.noteNumber = noteNumber;
+                                p.remainingSamples = noteOffSample - numSamples;
+                                break;
+                            }
+                        }
+                    }
                 }
             }
 
@@ -345,14 +544,16 @@ juce::AudioProcessorEditor* NeostepX1AudioProcessor::createEditor()
 void NeostepX1AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::ValueTree state ("NeostepX1State");
-    state.setProperty ("version", 1, nullptr);
+    state.setProperty ("version", 3, nullptr);
     state.setProperty ("selectedTrack", getSelectedTrack(), nullptr);
     state.setProperty ("loopEnabled", isLoopEnabled(), nullptr);
     state.setProperty ("hostSyncEnabled", isHostSyncEnabled(), nullptr);
     state.setProperty ("internalBpm", internalBpm.load (std::memory_order_relaxed), nullptr);
+    state.setProperty ("recordMode", static_cast<int> (getRecordMode()), nullptr);
 
     for (int t = 0; t < numTracks; ++t)
     {
+        const auto st = static_cast<size_t> (t);
         juce::String mask;
         mask.preallocateBytes (numSteps);
 
@@ -362,6 +563,11 @@ void NeostepX1AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         const juce::String prefix = "track_" + juce::String (t) + "_";
         state.setProperty (prefix + "steps", mask, nullptr);
         state.setProperty (prefix + "length", getTrackLength (t), nullptr);
+        state.setProperty (prefix + "pitchMode", isTrackPitchMode (t), nullptr);
+        state.setProperty (prefix + "pitches", buildIntCsv (stepPitch[st]), nullptr);
+        state.setProperty (prefix + "velocities", buildIntCsv (stepVelocity[st]), nullptr);
+        state.setProperty (prefix + "gates", buildFloatCsv (stepGate[st]), nullptr);
+        state.setProperty (prefix + "probs", buildFloatCsv (stepProb[st]), nullptr);
     }
 
     if (auto xml = state.createXml())
@@ -383,22 +589,60 @@ void NeostepX1AudioProcessor::setStateInformation (const void* data, int sizeInB
         loopEnabled.store (static_cast<bool> (state.getProperty ("loopEnabled", true)), std::memory_order_release);
         hostSyncEnabled.store (static_cast<bool> (state.getProperty ("hostSyncEnabled", true)), std::memory_order_release);
 
+        const int loadedMode = juce::jlimit (0, 3, static_cast<int> (state.getProperty ("recordMode", static_cast<int> (RecordMode::Live))));
+        recordMode.store (static_cast<RecordMode> (loadedMode), std::memory_order_release);
+
         const double loadedBpm = juce::jlimit (20.0, 300.0, static_cast<double> (state.getProperty ("internalBpm", 120.0)));
         internalBpm.store (loadedBpm, std::memory_order_release);
         displayBpm.store (loadedBpm, std::memory_order_release);
 
         for (int t = 0; t < numTracks; ++t)
         {
+            const auto st = static_cast<size_t> (t);
             const juce::String prefix = "track_" + juce::String (t) + "_";
 
             const int loadedLen = static_cast<int> (state.getProperty (prefix + "length", 16));
             setTrackLength (t, loadedLen);
+
+            setTrackPitchMode (t, static_cast<bool> (state.getProperty (prefix + "pitchMode", false)));
 
             const auto mask = state.getProperty (prefix + "steps", "").toString();
             for (int s = 0; s < numSteps; ++s)
             {
                 const bool active = (s < mask.length()) && (mask[s] == juce::juce_wchar ('1'));
                 setStepActive (t, s, active);
+            }
+
+            juce::StringArray pitchTokens;
+            pitchTokens.addTokens (state.getProperty (prefix + "pitches", "").toString(), ",", "");
+            for (int s = 0; s < numSteps; ++s)
+            {
+                const int pVal = (s < pitchTokens.size()) ? pitchTokens[s].getIntValue() : 60;
+                stepPitch[st][static_cast<size_t> (s)].store (juce::jlimit (0, 127, pVal), std::memory_order_relaxed);
+            }
+
+            juce::StringArray velTokens;
+            velTokens.addTokens (state.getProperty (prefix + "velocities", "").toString(), ",", "");
+            for (int s = 0; s < numSteps; ++s)
+            {
+                const int vVal = (s < velTokens.size()) ? velTokens[s].getIntValue() : 100;
+                stepVelocity[st][static_cast<size_t> (s)].store (juce::jlimit (1, 127, vVal), std::memory_order_relaxed);
+            }
+
+            juce::StringArray gateTokens;
+            gateTokens.addTokens (state.getProperty (prefix + "gates", "").toString(), ",", "");
+            for (int s = 0; s < numSteps; ++s)
+            {
+                const float gVal = (s < gateTokens.size()) ? gateTokens[s].getFloatValue() : 0.5f;
+                stepGate[st][static_cast<size_t> (s)].store (juce::jlimit (0.05f, 1.0f, gVal), std::memory_order_relaxed);
+            }
+
+            juce::StringArray probTokens;
+            probTokens.addTokens (state.getProperty (prefix + "probs", "").toString(), ",", "");
+            for (int s = 0; s < numSteps; ++s)
+            {
+                const float prVal = (s < probTokens.size()) ? probTokens[s].getFloatValue() : 1.0f;
+                stepProb[st][static_cast<size_t> (s)].store (juce::jlimit (0.0f, 1.0f, prVal), std::memory_order_relaxed);
             }
         }
 
@@ -465,7 +709,111 @@ void NeostepX1AudioProcessor::setSelectedTrack (int trackIndex) noexcept
 
 int NeostepX1AudioProcessor::getSelectedTrack() const noexcept
 {
-    return selectedTrack.load (std::memory_order_relaxed);
+    return selectedTrack.load (std::memory_order_acquire);
+}
+
+void NeostepX1AudioProcessor::setTrackPitchMode (int trackIndex, bool pitchMode) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        trackPitchMode[static_cast<size_t> (trackIndex)].store (pitchMode, std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+void NeostepX1AudioProcessor::toggleTrackPitchMode (int trackIndex) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        const auto st = static_cast<size_t> (trackIndex);
+        const bool next = ! trackPitchMode[st].load (std::memory_order_acquire);
+        trackPitchMode[st].store (next, std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+bool NeostepX1AudioProcessor::isTrackPitchMode (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return false;
+
+    return trackPitchMode[static_cast<size_t> (trackIndex)].load (std::memory_order_acquire);
+}
+
+void NeostepX1AudioProcessor::setStepPitch (int trackIndex, int stepIndex, int midiNote) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks && stepIndex >= 0 && stepIndex < numSteps)
+    {
+        stepPitch[static_cast<size_t> (trackIndex)][static_cast<size_t> (stepIndex)]
+            .store (juce::jlimit (0, 127, midiNote), std::memory_order_relaxed);
+        bumpStateRevision();
+    }
+}
+
+int NeostepX1AudioProcessor::getStepPitch (int trackIndex, int stepIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks || stepIndex < 0 || stepIndex >= numSteps)
+        return 60;
+
+    return stepPitch[static_cast<size_t> (trackIndex)][static_cast<size_t> (stepIndex)]
+        .load (std::memory_order_relaxed);
+}
+
+void NeostepX1AudioProcessor::setStepVelocity (int trackIndex, int stepIndex, int velocity) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks && stepIndex >= 0 && stepIndex < numSteps)
+    {
+        stepVelocity[static_cast<size_t> (trackIndex)][static_cast<size_t> (stepIndex)]
+            .store (juce::jlimit (1, 127, velocity), std::memory_order_relaxed);
+        bumpStateRevision();
+    }
+}
+
+int NeostepX1AudioProcessor::getStepVelocity (int trackIndex, int stepIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks || stepIndex < 0 || stepIndex >= numSteps)
+        return 100;
+
+    return stepVelocity[static_cast<size_t> (trackIndex)][static_cast<size_t> (stepIndex)]
+        .load (std::memory_order_relaxed);
+}
+
+void NeostepX1AudioProcessor::setStepGate (int trackIndex, int stepIndex, float gate) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks && stepIndex >= 0 && stepIndex < numSteps)
+    {
+        stepGate[static_cast<size_t> (trackIndex)][static_cast<size_t> (stepIndex)]
+            .store (juce::jlimit (0.05f, 1.0f, gate), std::memory_order_relaxed);
+        bumpStateRevision();
+    }
+}
+
+float NeostepX1AudioProcessor::getStepGate (int trackIndex, int stepIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks || stepIndex < 0 || stepIndex >= numSteps)
+        return 0.5f;
+
+    return stepGate[static_cast<size_t> (trackIndex)][static_cast<size_t> (stepIndex)]
+        .load (std::memory_order_relaxed);
+}
+
+void NeostepX1AudioProcessor::setStepProb (int trackIndex, int stepIndex, float prob) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks && stepIndex >= 0 && stepIndex < numSteps)
+    {
+        stepProb[static_cast<size_t> (trackIndex)][static_cast<size_t> (stepIndex)]
+            .store (juce::jlimit (0.0f, 1.0f, prob), std::memory_order_relaxed);
+        bumpStateRevision();
+    }
+}
+
+float NeostepX1AudioProcessor::getStepProb (int trackIndex, int stepIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks || stepIndex < 0 || stepIndex >= numSteps)
+        return 1.0f;
+
+    return stepProb[static_cast<size_t> (trackIndex)][static_cast<size_t> (stepIndex)]
+        .load (std::memory_order_relaxed);
 }
 
 int NeostepX1AudioProcessor::getPlayheadStep (int trackIndex) const noexcept
@@ -484,6 +832,7 @@ void NeostepX1AudioProcessor::pressPlay() noexcept
     {
         transportState.store (TransportState::Paused, std::memory_order_release);
         recordingActive.store (false, std::memory_order_release);
+        needsAllNotesOff.store (true, std::memory_order_release);
     }
     else
     {
@@ -507,6 +856,7 @@ void NeostepX1AudioProcessor::pressStop() noexcept
     {
         transportState.store (TransportState::Paused, std::memory_order_release);
         recordingActive.store (false, std::memory_order_release);
+        needsAllNotesOff.store (true, std::memory_order_release);
     }
     else
     {
@@ -581,6 +931,24 @@ void NeostepX1AudioProcessor::setInternalBpm (double newBpm) noexcept
 double NeostepX1AudioProcessor::getInternalBpm() const noexcept
 {
     return internalBpm.load (std::memory_order_acquire);
+}
+
+void NeostepX1AudioProcessor::setRecordMode (RecordMode mode) noexcept
+{
+    recordMode.store (mode, std::memory_order_release);
+    bumpStateRevision();
+}
+
+void NeostepX1AudioProcessor::cycleRecordMode() noexcept
+{
+    const int next = (static_cast<int> (recordMode.load (std::memory_order_acquire)) + 1) % 4;
+    recordMode.store (static_cast<RecordMode> (next), std::memory_order_release);
+    bumpStateRevision();
+}
+
+NeostepX1AudioProcessor::RecordMode NeostepX1AudioProcessor::getRecordMode() const noexcept
+{
+    return recordMode.load (std::memory_order_acquire);
 }
 
 NeostepX1AudioProcessor::TransportState NeostepX1AudioProcessor::getTransportState() const noexcept

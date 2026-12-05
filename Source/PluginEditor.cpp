@@ -8,7 +8,8 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
     : AudioProcessorEditor (&p),
       audioProcessor (p),
       stepGridOverlay (layout, lookAndFeel),
-      transportOverlay (audioProcessor, layout, lookAndFeel)
+      transportOverlay (audioProcessor, layout, lookAndFeel),
+      parameterLanesOverlay (audioProcessor, layout, lookAndFeel)
 {
     setLookAndFeel (&lookAndFeel);
 
@@ -21,13 +22,19 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
     #endif
 
     addAndMakeVisible (stepGridOverlay);
+    addAndMakeVisible (parameterLanesOverlay);
     addAndMakeVisible (transportOverlay);
 
     stepGridOverlay.setSelectedTrack (audioProcessor.getSelectedTrack());
 
     for (int t = 0; t < StepGridOverlay::numTracks; ++t)
+    {
+        stepGridOverlay.setTrackPitchMode (t, audioProcessor.isTrackPitchMode (t));
+        stepGridOverlay.setTrackLength (t, audioProcessor.getTrackLength (t));
+
         for (int s = 0; s < StepGridOverlay::numSteps; ++s)
             stepGridOverlay.setStepActive (t, s, audioProcessor.isStepActive (t, s));
+    }
 
     stepGridOverlay.setOnStepToggled ([this] (int trackIndex, int stepIndex, bool isActive)
     {
@@ -37,6 +44,16 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
     stepGridOverlay.setOnTrackSelected ([this] (int trackIndex)
     {
         audioProcessor.setSelectedTrack (trackIndex);
+    });
+
+    stepGridOverlay.setOnPitchModeToggled ([this] (int trackIndex, bool isPitchMode)
+    {
+        audioProcessor.setTrackPitchMode (trackIndex, isPitchMode);
+    });
+
+    stepGridOverlay.setOnTrackLengthChanged ([this] (int trackIndex, int newLength)
+    {
+        audioProcessor.setTrackLength (trackIndex, newLength);
     });
 
     setResizable (true, true);
@@ -68,6 +85,7 @@ void NeostepX1AudioProcessorEditor::resized()
 {
     const auto bounds = getLocalBounds();
     stepGridOverlay.setBounds (bounds);
+    parameterLanesOverlay.setBounds (bounds);
     transportOverlay.setBounds (bounds);
 }
 
@@ -83,8 +101,13 @@ void NeostepX1AudioProcessorEditor::timerCallback()
         stepGridOverlay.setSelectedTrack (audioProcessor.getSelectedTrack());
 
         for (int t = 0; t < StepGridOverlay::numTracks; ++t)
+        {
+            stepGridOverlay.setTrackPitchMode (t, audioProcessor.isTrackPitchMode (t));
+            stepGridOverlay.setTrackLength (t, audioProcessor.getTrackLength (t));
+
             for (int s = 0; s < StepGridOverlay::numSteps; ++s)
                 stepGridOverlay.setStepActive (t, s, audioProcessor.isStepActive (t, s));
+        }
     }
 
     const auto state      = audioProcessor.getTransportState();
@@ -108,4 +131,5 @@ void NeostepX1AudioProcessorEditor::timerCallback()
 
     transportOverlay.setBlinkOn (blinkPhase);
     transportOverlay.refreshFromProcessor();
+    parameterLanesOverlay.refreshFromProcessor();
 }

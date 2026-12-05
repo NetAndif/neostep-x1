@@ -18,9 +18,11 @@ public:
         View2x16
     };
 
-    using StepToggledCallback   = std::function<void (int trackIndex, int stepIndex, bool isActive)>;
-    using TrackSelectedCallback = std::function<void (int trackIndex)>;
-    using ViewChangedCallback   = std::function<void (ViewMode mode, int pageOffset)>;
+    using StepToggledCallback        = std::function<void (int trackIndex, int stepIndex, bool isActive)>;
+    using TrackSelectedCallback      = std::function<void (int trackIndex)>;
+    using ViewChangedCallback        = std::function<void (ViewMode mode, int pageOffset)>;
+    using PitchModeToggledCallback   = std::function<void (int trackIndex, bool isPitchMode)>;
+    using TrackLengthChangedCallback = std::function<void (int trackIndex, int newLength)>;
 
     StepGridOverlay (const NeostepLayout& layoutRef, const NeostepLookAndFeel& lookAndFeelRef)
         : layout (layoutRef), lookAndFeel (lookAndFeelRef)
@@ -30,6 +32,8 @@ public:
         for (auto& track : stepActive)
             track.fill (false);
 
+        trackPitchMode.fill (false);
+        trackLength.fill (stepsPerPage);
         playheadStep.fill (-1);
     }
 
@@ -48,6 +52,49 @@ public:
     }
 
     int getSelectedTrack() const noexcept { return selectedTrack; }
+
+    void setTrackPitchMode (int trackIndex, bool isPitch)
+    {
+        if (trackIndex >= 0 && trackIndex < numTracks)
+        {
+            const auto t = static_cast<size_t> (trackIndex);
+            if (trackPitchMode[t] != isPitch)
+            {
+                trackPitchMode[t] = isPitch;
+                repaint();
+            }
+        }
+    }
+
+    bool isTrackPitchMode (int trackIndex) const noexcept
+    {
+        if (trackIndex < 0 || trackIndex >= numTracks)
+            return false;
+
+        return trackPitchMode[static_cast<size_t> (trackIndex)];
+    }
+
+    void setTrackLength (int trackIndex, int length)
+    {
+        if (trackIndex >= 0 && trackIndex < numTracks)
+        {
+            const auto t = static_cast<size_t> (trackIndex);
+            const int clamped = juce::jlimit (1, numSteps, length);
+            if (trackLength[t] != clamped)
+            {
+                trackLength[t] = clamped;
+                repaint();
+            }
+        }
+    }
+
+    int getTrackLength (int trackIndex) const noexcept
+    {
+        if (trackIndex < 0 || trackIndex >= numTracks)
+            return stepsPerPage;
+
+        return trackLength[static_cast<size_t> (trackIndex)];
+    }
 
     void setViewMode (ViewMode mode)
     {
@@ -137,9 +184,11 @@ public:
         }
     }
 
-    void setOnStepToggled (StepToggledCallback cb)     { onStepToggled = std::move (cb); }
-    void setOnTrackSelected (TrackSelectedCallback cb) { onTrackSelected = std::move (cb); }
-    void setOnViewChanged (ViewChangedCallback cb)     { onViewChanged = std::move (cb); }
+    void setOnStepToggled (StepToggledCallback cb)             { onStepToggled = std::move (cb); }
+    void setOnTrackSelected (TrackSelectedCallback cb)         { onTrackSelected = std::move (cb); }
+    void setOnViewChanged (ViewChangedCallback cb)             { onViewChanged = std::move (cb); }
+    void setOnPitchModeToggled (PitchModeToggledCallback cb)   { onPitchModeToggled = std::move (cb); }
+    void setOnTrackLengthChanged (TrackLengthChangedCallback cb) { onTrackLengthChanged = std::move (cb); }
 
     // --- Zeichnen ---
 
@@ -177,15 +226,43 @@ public:
             return;
         }
 
-        // 2. Track-Auswahl links (nur im 1x16-Modus aktiv)
+        // 2. Track-Auswahl, PITCH/DRUM-Umschalter & Track-Länge links (nur im 1x16-Modus aktiv)
         if (viewMode == ViewMode::View1x16)
         {
             for (int t = 0; t < numTracks; ++t)
             {
-                const auto selRect = layout.scaleRect (layout.tracks[static_cast<size_t> (t)].trackSelect, w, h);
-                if (selRect.contains (event.position))
+                const auto& row = layout.tracks[static_cast<size_t> (t)];
+
+                if (layout.scaleRect (row.trackSelect, w, h).contains (event.position))
                 {
                     setSelectedTrack (t);
+                    return;
+                }
+
+                if (layout.scaleRect (row.modePitchDrum, w, h).contains (event.position))
+                {
+                    const auto st = static_cast<size_t> (t);
+                    const bool nextPitch = ! trackPitchMode[st];
+                    trackPitchMode[st] = nextPitch;
+                    repaint();
+                    if (onPitchModeToggled)
+                        onPitchModeToggled (t, nextPitch);
+                    return;
+                }
+
+                if (layout.scaleRect (row.length, w, h).contains (event.position))
+                {
+                    const auto st = static_cast<size_t> (t);
+                    const int curLen = juce::jlimit (1, numSteps, trackLength[st]);
+                    const int delta  = event.mods.isShiftDown() ? -1 : 1;
+                    int nextLen = curLen + delta;
+                    if (nextLen > numSteps) nextLen = 1;
+                    if (nextLen < 1)        nextLen = numSteps;
+
+                    trackLength[st] = nextLen;
+                    repaint();
+                    if (onTrackLengthChanged)
+                        onTrackLengthChanged (t, nextLen);
                     return;
                 }
             }
@@ -277,17 +354,32 @@ private:
     {
         const float stepFontH  = juce::jmax (16.0f, 32.0f * sx);
         const float trackFontH = juce::jmax (18.0f, 26.0f * sx);
+        const float modeFontH  = juce::jmax (12.0f, 18.0f * sx);
 
         for (int t = 0; t < numTracks; ++t)
         {
             const auto st = static_cast<size_t> (t);
             const auto& row = layout.tracks[st];
             const bool isSelected = (t == selectedTrack);
+            const bool isPitch    = trackPitchMode[st];
+            const int activeLen   = juce::jlimit (1, numSteps, trackLength[st]);
 
             const auto selRect = layout.scaleRect (row.trackSelect, w, h);
             g.setFont (lookAndFeel.getRajdhaniFont (trackFontH));
             g.setColour (isSelected ? juce::Colour (0xff00d4ff) : juce::Colour (0xccffffff));
             g.drawText ("T" + juce::String (t + 1), selRect, juce::Justification::centred, false);
+
+            // PITCH | DRUM Umschalter der Spur — nur Beschriftungsfarbe schalten
+            const auto modeRect = layout.scaleRect (row.modePitchDrum, w, h);
+            g.setFont (lookAndFeel.getRajdhaniFont (modeFontH));
+            g.setColour (isPitch ? juce::Colour (0xff00d4ff) : juce::Colours::white);
+            g.drawText (isPitch ? "PITCH" : "DRUM", modeRect, juce::Justification::centred, false);
+
+            // Track-Länge (1..32) — nur Beschriftungsfarbe schalten
+            const auto lenRect = layout.scaleRect (row.length, w, h);
+            g.setFont (lookAndFeel.getRajdhaniFont (modeFontH));
+            g.setColour (activeLen != stepsPerPage ? juce::Colour (0xffffae00) : juce::Colours::white);
+            g.drawText ("LEN: " + juce::String (activeLen), lenRect, juce::Justification::centred, false);
 
             // 16 Steps der aktuellen Page (pageOffset = 0 oder 16)
             g.setFont (lookAndFeel.getRajdhaniFont (stepFontH));
@@ -297,8 +389,9 @@ private:
                 const auto padRect = layout.scaleRect (row.steps[static_cast<size_t> (col)], w, h);
                 const bool active  = stepActive[st][static_cast<size_t> (stepIdx)];
                 const bool current = (playheadStep[st] == stepIdx);
+                const bool inLen   = (stepIdx < activeLen);
 
-                drawStepPad (g, padRect, stepIdx + 1, active, current, sx);
+                drawStepPad (g, padRect, stepIdx + 1, active, current, inLen, sx);
             }
         }
     }
@@ -306,6 +399,7 @@ private:
     void draw2x16Grid (juce::Graphics& g, int w, int h, float sx) const
     {
         const auto activeTrackIdx = static_cast<size_t> (selectedTrack);
+        const int activeLen = juce::jlimit (1, numSteps, trackLength[activeTrackIdx]);
         const float stepFontH  = juce::jmax (16.0f, 32.0f * sx);
         const float trackFontH = juce::jmax (18.0f, 22.0f * sx);
 
@@ -345,8 +439,9 @@ private:
                 const auto padRect = layout.scaleRect (targetRow.steps[static_cast<size_t> (col)], w, h);
                 const bool active  = stepActive[activeTrackIdx][static_cast<size_t> (stepIdx)];
                 const bool current = (playheadStep[activeTrackIdx] == stepIdx);
+                const bool inLen   = (stepIdx < activeLen);
 
-                drawStepPad (g, padRect, stepIdx + 1, active, current, sx);
+                drawStepPad (g, padRect, stepIdx + 1, active, current, inLen, sx);
             }
         }
     }
@@ -358,7 +453,6 @@ private:
                              int h,
                              float sx) const
     {
-        // Bereich von den Track-Controls (ab modePitchDrum) bis knapp vor das erste Step-Pad deckend füllen
         const auto controlsStart = layout.scaleRect (row.modePitchDrum, w, h);
         const auto firstStep     = layout.scaleRect (row.steps[0], w, h);
 
@@ -378,12 +472,6 @@ private:
 
         auto topHalf    = infoArea.removeFromTop (infoArea.getHeight() * 0.5f).reduced (8.0f * sx, 4.0f * sx);
         auto bottomHalf = infoArea.reduced (8.0f * sx, 4.0f * sx);
-
-        g.setColour (juce::Colour (0xffffae00));
-        g.setFont (lookAndFeel.getRajdhaniFont (line1H));
-
-        g.setColour (juce::Colours::white);
-        g.setFont (lookAndFeel.getRajdhaniFont (line2H));
 
         if (halfIndex == 0)
         {
@@ -411,44 +499,29 @@ private:
         }
     }
 
-    void dimUnusedTrackControls (juce::Graphics& g,
-                                 const NeostepLayout::TrackRow& row,
-                                 int w,
-                                 int h) const
-    {
-        g.setColour (juce::Colour (0xb8080b10));
-
-        const juce::Rectangle<float> unused[] = {
-            row.modePitchDrum,
-            row.channel,
-            row.mute,
-            row.solo,
-            row.length,
-            row.grooveSelect,
-            row.grooveKnob
-        };
-
-        for (const auto& r : unused)
-            g.fillRect (layout.scaleRect (r, w, h).expanded (2.0f));
-    }
-
     static void drawStepPad (juce::Graphics& g,
                              juce::Rectangle<float> padRect,
                              int stepNumber,
                              bool active,
                              bool current,
+                             bool inLen,
                              float sx)
     {
         const float cornerRadius = 10.0f * sx;
 
         if (active)
         {
-            // Kräftigere Cyan-Füllung + satter Rahmen für helle Gummipads
-            g.setColour (juce::Colour (0x8800c8ff));
+            g.setColour (juce::Colour (inLen ? 0x8800c8ff : 0x3800c8ff));
             g.fillRoundedRectangle (padRect.reduced (1.5f), cornerRadius);
 
-            g.setColour (juce::Colour (0xff0088cc));
+            g.setColour (juce::Colour (inLen ? 0xff0088cc : 0x550088cc));
             g.drawRoundedRectangle (padRect.reduced (1.5f), cornerRadius, juce::jmax (1.5f, 2.4f * sx));
+        }
+
+        if (! inLen)
+        {
+            g.setColour (juce::Colour (0x88080b10));
+            g.fillRoundedRectangle (padRect.reduced (1.5f), cornerRadius);
         }
 
         if (current)
@@ -458,7 +531,7 @@ private:
             g.drawRoundedRectangle (padRect, cornerRadius, borderThickness);
         }
 
-        g.setColour (juce::Colours::black);
+        g.setColour (inLen ? juce::Colours::black : juce::Colour (0x77000000));
         g.drawText (juce::String (stepNumber),
                     padRect,
                     juce::Justification::centred,
@@ -487,7 +560,7 @@ private:
                 }
             }
         }
-        else // View2x16: mittlere 2 Reihen (row 1 = 1..16, row 2 = 17..32) für ausgewählten Track
+        else
         {
             for (int idx = 0; idx < 2; ++idx)
             {
@@ -513,6 +586,8 @@ private:
     const NeostepLookAndFeel& lookAndFeel;
 
     std::array<std::array<bool, numSteps>, numTracks> stepActive {};
+    std::array<bool, numTracks> trackPitchMode {};
+    std::array<int, numTracks> trackLength {};
     std::array<int, numTracks> playheadStep {};
 
     int selectedTrack = 0;
@@ -526,6 +601,8 @@ private:
     StepToggledCallback onStepToggled;
     TrackSelectedCallback onTrackSelected;
     ViewChangedCallback onViewChanged;
+    PitchModeToggledCallback onPitchModeToggled;
+    TrackLengthChangedCallback onTrackLengthChanged;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StepGridOverlay)
 };

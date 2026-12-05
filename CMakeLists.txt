@@ -94,8 +94,9 @@ target_sources(NeostepX1
         Source/UI/NeostepLookAndFeel.h
         Source/UI/NeostepLayout.h
         Source/UI/StepGridOverlay.h
-	Source/UI/TransportIcons.h
+	    Source/UI/TransportIcons.h
         Source/UI/TransportOverlay.h
+        Source/UI/ParameterLanesOverlay.h
 )
 
 # Linken gegen BinaryData (falls vorhanden) und JUCE Module
