@@ -22,8 +22,7 @@ public:
     {
         Step,
         Live,
-        Dub,
-        Overwrite
+        Dub
     };
 
     NeostepX1AudioProcessor();
@@ -79,6 +78,22 @@ public:
     void toggleTrackPitchMode (int trackIndex) noexcept;
     bool isTrackPitchMode (int trackIndex) const noexcept;
 
+    // 0 = DEF (nutzt Default-Ausgangskanal je nach PITCH/DRUM), 1..16 = fester Ausgangskanal
+    void setTrackMidiChannel (int trackIndex, int channel) noexcept;
+    int getTrackMidiChannel (int trackIndex) const noexcept;
+
+    // 0 = ALL (alle Kanäle beim Recording annehmen), 1..16 = gezielt filtern
+    void setRecordingInputChannel (int channel) noexcept;
+    int getRecordingInputChannel() const noexcept;
+
+    void setDefaultPitchOutputChannel (int channel) noexcept;
+    int getDefaultPitchOutputChannel() const noexcept;
+
+    void setDefaultDrumOutputChannel (int channel) noexcept;
+    int getDefaultDrumOutputChannel() const noexcept;
+
+    static int getDefaultNoteForTrack (int trackIndex, bool pitchMode) noexcept;
+
     void setStepPitch (int trackIndex, int stepIndex, int midiNote) noexcept;
     int getStepPitch (int trackIndex, int stepIndex) const noexcept;
 
@@ -90,6 +105,15 @@ public:
 
     void setStepProb (int trackIndex, int stepIndex, float prob) noexcept;
     float getStepProb (int trackIndex, int stepIndex) const noexcept;
+
+    void setStepCc1 (int trackIndex, int stepIndex, int value) noexcept;
+    int getStepCc1 (int trackIndex, int stepIndex) const noexcept;
+
+    void setStepCc2 (int trackIndex, int stepIndex, int value) noexcept;
+    int getStepCc2 (int trackIndex, int stepIndex) const noexcept;
+
+    void clearSelectedTrack (bool resetParametersToDefaults) noexcept;
+    void clearTrack (int trackIndex, bool resetParametersToDefaults) noexcept;
 
     int getPlayheadStep (int trackIndex) const noexcept;
 
@@ -126,6 +150,8 @@ private:
     void bumpStateRevision() noexcept;
     void resetSequenceToStart (int initialPlayheadValue) noexcept;
     void flushPendingNoteOffs (juce::MidiBuffer& midiMessages, int sampleOffset) noexcept;
+    int resolveTrackOutputChannel (int trackIndex, bool isPitchMode) const noexcept;
+    void applyModeNoteDefaultsOnSwitch (int trackIndex, bool newPitchMode) noexcept;
 
     //==============================================================================
     std::array<std::array<std::atomic<bool>, numSteps>, numTracks> stepActive;
@@ -134,15 +160,22 @@ private:
     std::array<std::array<std::atomic<int>, numSteps>, numTracks> stepVelocity;
     std::array<std::array<std::atomic<float>, numSteps>, numTracks> stepGate;
     std::array<std::array<std::atomic<float>, numSteps>, numTracks> stepProb;
+    std::array<std::array<std::atomic<int>, numSteps>, numTracks> stepCc1;
+    std::array<std::array<std::atomic<int>, numSteps>, numTracks> stepCc2;
 
     std::array<std::atomic<int>, numTracks> trackLength;
     std::array<std::atomic<bool>, numTracks> trackPitchMode;
+    std::array<std::atomic<int>, numTracks> trackMidiChannel;
     std::array<std::atomic<bool>, numTracks> liveClearedTrackInCycle;
     std::array<std::atomic<int>, numTracks> playheadStep;
 
     std::array<PendingNoteOff, 32> pendingNoteOffs {};
     std::atomic<bool> needsAllNotesOff { false };
     juce::Random stepRandom;
+
+    std::atomic<int> recordingInputChannel { 0 }; // 0 = ALL
+    std::atomic<int> defaultPitchOutputChannel { 1 };
+    std::atomic<int> defaultDrumOutputChannel { 10 };
 
     std::atomic<int> selectedTrack { 0 };
     std::atomic<uint64_t> stateRevision { 1 };

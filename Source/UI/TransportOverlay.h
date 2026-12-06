@@ -58,6 +58,7 @@ public:
             lastRecMode = recMode;
             repaint();
         }
+		if (clrFlashTicks > 0) { --clrFlashTicks; repaint(); }
     }
 
     void resized() override
@@ -146,7 +147,7 @@ public:
             g.drawRoundedRectangle (recRect.reduced (2.0f * sx), 6.0f * sx, 1.5f * sx);
         }
 
-        // RECORDING MODE (STEP | LIVE | DUB | OVWR) — nur Beschriftungsfarbe schalten
+        // RECORDING MODE (STEP | LIVE | DUB) & CLR — nur Beschriftungsfarbe schalten
         const auto activeRecMode = audioProcessor.getRecordMode();
         g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (10.0f, 24.0f * sy)));
 
@@ -162,7 +163,10 @@ public:
         drawRecModeText (layout.recStepButton, "STEP", NeostepX1AudioProcessor::RecordMode::Step);
         drawRecModeText (layout.recLiveButton, "LIVE", NeostepX1AudioProcessor::RecordMode::Live);
         drawRecModeText (layout.recDubButton,  "DUB",  NeostepX1AudioProcessor::RecordMode::Dub);
-        drawRecModeText (layout.recOvwrButton, "OVWR", NeostepX1AudioProcessor::RecordMode::Overwrite);
+
+        const auto clrRect = layout.scaleRect (layout.recOvwrButton, w, h);
+        g.setColour (clrFlashTicks > 0 ? amberCol : idleCol);
+        g.drawText ("CLR", clrRect, juce::Justification::centred, false);
 
         // Tempo-Anzeige (ausblenden, solange das Eingabefeld offen ist)
         if (bpmEditor == nullptr)
@@ -241,7 +245,8 @@ public:
         }
         else if (layout.scaleRect (layout.recOvwrButton, w, h).contains (pos))
         {
-            audioProcessor.setRecordMode (NeostepX1AudioProcessor::RecordMode::Overwrite);
+            audioProcessor.clearSelectedTrack (event.mods.isShiftDown());
+            clrFlashTicks = 6;
             repaint();
         }
         else if (layout.scaleRect (layout.bpmBox, w, h).contains (pos))
@@ -395,6 +400,7 @@ private:
     std::unique_ptr<juce::TextEditor> bpmEditor;
 
     bool blinkOn = true;
+    int clrFlashTicks = 0;
     bool isDraggingBpm = false;
     float bpmDragStartY = -1.0f;
     float bpmDragLastY  = -1.0f;

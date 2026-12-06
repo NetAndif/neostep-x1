@@ -30,6 +30,7 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
     for (int t = 0; t < StepGridOverlay::numTracks; ++t)
     {
         stepGridOverlay.setTrackPitchMode (t, audioProcessor.isTrackPitchMode (t));
+        stepGridOverlay.setTrackMidiChannel (t, audioProcessor.getTrackMidiChannel (t));
         stepGridOverlay.setTrackLength (t, audioProcessor.getTrackLength (t));
 
         for (int s = 0; s < StepGridOverlay::numSteps; ++s)
@@ -49,6 +50,11 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
     stepGridOverlay.setOnPitchModeToggled ([this] (int trackIndex, bool isPitchMode)
     {
         audioProcessor.setTrackPitchMode (trackIndex, isPitchMode);
+    });
+
+    stepGridOverlay.setOnTrackChannelChanged ([this] (int trackIndex, int newChannel)
+    {
+        audioProcessor.setTrackMidiChannel (trackIndex, newChannel);
     });
 
     stepGridOverlay.setOnTrackLengthChanged ([this] (int trackIndex, int newLength)
@@ -103,6 +109,7 @@ void NeostepX1AudioProcessorEditor::timerCallback()
         for (int t = 0; t < StepGridOverlay::numTracks; ++t)
         {
             stepGridOverlay.setTrackPitchMode (t, audioProcessor.isTrackPitchMode (t));
+            stepGridOverlay.setTrackMidiChannel (t, audioProcessor.getTrackMidiChannel (t));
             stepGridOverlay.setTrackLength (t, audioProcessor.getTrackLength (t));
 
             for (int s = 0; s < StepGridOverlay::numSteps; ++s)
