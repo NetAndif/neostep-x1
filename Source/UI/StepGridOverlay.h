@@ -1,9 +1,11 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
+#include <cmath>
 #include <functional>
 #include "NeostepLayout.h"
 #include "NeostepLookAndFeel.h"
+#include "../PluginProcessor.h"
 
 class StepGridOverlay : public juce::Component
 {
@@ -24,6 +26,9 @@ public:
     using PitchModeToggledCallback    = std::function<void (int trackIndex, bool isPitchMode)>;
     using TrackChannelChangedCallback = std::function<void (int trackIndex, int newChannel)>;
     using TrackLengthChangedCallback  = std::function<void (int trackIndex, int newLength)>;
+    using TrackMuteChangedCallback    = std::function<void (int trackIndex, bool isMuted)>;
+    using TrackSoloChangedCallback    = std::function<void (int trackIndex, bool isSoloed)>;
+    using TrackGrooveChangedCallback  = std::function<void (int trackIndex, NeostepX1AudioProcessor::GrooveMode mode, float amount)>;
 
     StepGridOverlay (const NeostepLayout& layoutRef, const NeostepLookAndFeel& lookAndFeelRef)
         : layout (layoutRef), lookAndFeel (lookAndFeelRef)
@@ -35,6 +40,10 @@ public:
 
         trackPitchMode.fill (false);
         trackMidiChannel.fill (0); // 0 = DEF
+        trackMute.fill (false);
+        trackSolo.fill (false);
+        trackGrooveMode.fill (NeostepX1AudioProcessor::GrooveMode::Off);
+        trackGrooveAmount.fill (0.0f);
         trackLength.fill (stepsPerPage);
         playheadStep.fill (-1);
     }
@@ -96,6 +105,79 @@ public:
             return 0;
 
         return trackMidiChannel[static_cast<size_t> (trackIndex)];
+    }
+
+    void setTrackMute (int trackIndex, bool muted)
+    {
+        if (trackIndex >= 0 && trackIndex < numTracks)
+        {
+            const auto t = static_cast<size_t> (trackIndex);
+            if (trackMute[t] != muted)
+            {
+                trackMute[t] = muted;
+                repaint();
+            }
+        }
+    }
+
+    bool isTrackMute (int trackIndex) const noexcept
+    {
+        if (trackIndex < 0 || trackIndex >= numTracks)
+            return false;
+
+        return trackMute[static_cast<size_t> (trackIndex)];
+    }
+
+    void setTrackSolo (int trackIndex, bool soloed)
+    {
+        if (trackIndex >= 0 && trackIndex < numTracks)
+        {
+            const auto t = static_cast<size_t> (trackIndex);
+            if (trackSolo[t] != soloed)
+            {
+                trackSolo[t] = soloed;
+                repaint();
+            }
+        }
+    }
+
+    bool isTrackSolo (int trackIndex) const noexcept
+    {
+        if (trackIndex < 0 || trackIndex >= numTracks)
+            return false;
+
+        return trackSolo[static_cast<size_t> (trackIndex)];
+    }
+
+    void setTrackGroove (int trackIndex, NeostepX1AudioProcessor::GrooveMode mode, float amount)
+    {
+        if (trackIndex >= 0 && trackIndex < numTracks)
+        {
+            const auto t = static_cast<size_t> (trackIndex);
+            const float clampedAmt = juce::jlimit (0.0f, 1.0f, amount);
+            if (trackGrooveMode[t] != mode || std::abs (trackGrooveAmount[t] - clampedAmt) > 0.0001f)
+            {
+                trackGrooveMode[t] = mode;
+                trackGrooveAmount[t] = clampedAmt;
+                repaint();
+            }
+        }
+    }
+
+    NeostepX1AudioProcessor::GrooveMode getTrackGrooveMode (int trackIndex) const noexcept
+    {
+        if (trackIndex < 0 || trackIndex >= numTracks)
+            return NeostepX1AudioProcessor::GrooveMode::Off;
+
+        return trackGrooveMode[static_cast<size_t> (trackIndex)];
+    }
+
+    float getTrackGrooveAmount (int trackIndex) const noexcept
+    {
+        if (trackIndex < 0 || trackIndex >= numTracks)
+            return 0.0f;
+
+        return trackGrooveAmount[static_cast<size_t> (trackIndex)];
     }
 
     void setTrackLength (int trackIndex, int length)
@@ -214,6 +296,9 @@ public:
     void setOnPitchModeToggled (PitchModeToggledCallback cb)     { onPitchModeToggled = std::move (cb); }
     void setOnTrackChannelChanged (TrackChannelChangedCallback cb) { onTrackChannelChanged = std::move (cb); }
     void setOnTrackLengthChanged (TrackLengthChangedCallback cb)   { onTrackLengthChanged = std::move (cb); }
+    void setOnTrackMuteChanged (TrackMuteChangedCallback cb)       { onTrackMuteChanged = std::move (cb); }
+    void setOnTrackSoloChanged (TrackSoloChangedCallback cb)       { onTrackSoloChanged = std::move (cb); }
+    void setOnTrackGrooveChanged (TrackGrooveChangedCallback cb)   { onTrackGrooveChanged = std::move (cb); }
 
     // --- Zeichnen ---
 
@@ -289,6 +374,28 @@ public:
                     return;
                 }
 
+                if (layout.scaleRect (row.mute, w, h).contains (event.position))
+                {
+                    const auto st = static_cast<size_t> (t);
+                    const bool nextMute = ! trackMute[st];
+                    trackMute[st] = nextMute;
+                    repaint();
+                    if (onTrackMuteChanged)
+                        onTrackMuteChanged (t, nextMute);
+                    return;
+                }
+
+                if (layout.scaleRect (row.solo, w, h).contains (event.position))
+                {
+                    const auto st = static_cast<size_t> (t);
+                    const bool nextSolo = ! trackSolo[st];
+                    trackSolo[st] = nextSolo;
+                    repaint();
+                    if (onTrackSoloChanged)
+                        onTrackSoloChanged (t, nextSolo);
+                    return;
+                }
+
                 if (layout.scaleRect (row.length, w, h).contains (event.position))
                 {
                     const auto st = static_cast<size_t> (t);
@@ -302,6 +409,34 @@ public:
                     repaint();
                     if (onTrackLengthChanged)
                         onTrackLengthChanged (t, nextLen);
+                    return;
+                }
+
+                if (layout.scaleRect (row.grooveSelect, w, h).contains (event.position))
+                {
+                    const auto st = static_cast<size_t> (t);
+                    constexpr int modeCount = 5;
+                    const int delta = event.mods.isShiftDown() ? -1 : 1;
+                    const int cur = static_cast<int> (trackGrooveMode[st]);
+                    const int next = ((cur + delta) % modeCount + modeCount) % modeCount;
+                    const auto nextMode = static_cast<NeostepX1AudioProcessor::GrooveMode> (next);
+
+                    trackGrooveMode[st] = nextMode;
+                    if (nextMode != NeostepX1AudioProcessor::GrooveMode::Off && trackGrooveAmount[st] <= 0.0001f)
+                        trackGrooveAmount[st] = 0.5f;
+
+                    repaint();
+                    if (onTrackGrooveChanged)
+                        onTrackGrooveChanged (t, nextMode, trackGrooveAmount[st]);
+                    return;
+                }
+
+                if (layout.scaleRect (row.grooveKnob, w, h).contains (event.position))
+                {
+                    isDraggingGrooveKnob = true;
+                    grooveDragTrack = t;
+                    grooveDragStartY = event.position.y;
+                    grooveDragStartAmount = trackGrooveAmount[static_cast<size_t> (t)];
                     return;
                 }
             }
@@ -324,8 +459,58 @@ public:
         }
     }
 
+    void mouseDoubleClick (const juce::MouseEvent& event) override
+    {
+        if (viewMode != ViewMode::View1x16)
+            return;
+
+        const int w = getWidth();
+        const int h = getHeight();
+
+        for (int t = 0; t < numTracks; ++t)
+        {
+            const auto& row = layout.tracks[static_cast<size_t> (t)];
+            if (layout.scaleRect (row.grooveKnob, w, h).contains (event.position))
+            {
+                const auto st = static_cast<size_t> (t);
+                const float nextAmt = (trackGrooveAmount[st] > 0.01f) ? 0.0f : 0.5f;
+                trackGrooveAmount[st] = nextAmt;
+                if (nextAmt > 0.0f && trackGrooveMode[st] == NeostepX1AudioProcessor::GrooveMode::Off)
+                    trackGrooveMode[st] = NeostepX1AudioProcessor::GrooveMode::Swing;
+
+                repaint();
+                if (onTrackGrooveChanged)
+                    onTrackGrooveChanged (t, trackGrooveMode[st], nextAmt);
+                return;
+            }
+        }
+    }
+
     void mouseDrag (const juce::MouseEvent& event) override
     {
+        if (isDraggingGrooveKnob && grooveDragTrack >= 0)
+        {
+            const int h = getHeight();
+            const float dragRangePx = juce::jmax (40.0f, 110.0f * (static_cast<float> (h) / NeostepLayout::baseHeight));
+            const float scale = event.mods.isShiftDown() ? 0.25f : 1.0f;
+            const float deltaY = grooveDragStartY - event.position.y;
+            const float nextAmt = juce::jlimit (0.0f, 1.0f,
+                                                grooveDragStartAmount + (deltaY / dragRangePx) * scale);
+
+            const auto st = static_cast<size_t> (grooveDragTrack);
+            if (std::abs (trackGrooveAmount[st] - nextAmt) > 0.0005f)
+            {
+                trackGrooveAmount[st] = nextAmt;
+                if (nextAmt > 0.001f && trackGrooveMode[st] == NeostepX1AudioProcessor::GrooveMode::Off)
+                    trackGrooveMode[st] = NeostepX1AudioProcessor::GrooveMode::Swing;
+
+                repaint();
+                if (onTrackGrooveChanged)
+                    onTrackGrooveChanged (grooveDragTrack, trackGrooveMode[st], nextAmt);
+            }
+            return;
+        }
+
         if (! isDraggingSteps || dragTrack < 0)
             return;
 
@@ -348,6 +533,8 @@ public:
     {
         isDraggingSteps = false;
         dragTrack = -1;
+        isDraggingGrooveKnob = false;
+        grooveDragTrack = -1;
     }
 
 private:
@@ -355,6 +542,26 @@ private:
     {
         return trackIndex >= 0 && trackIndex < numTracks
             && stepIndex  >= 0 && stepIndex  < numSteps;
+    }
+
+    bool hasAnySolo() const noexcept
+    {
+        for (bool s : trackSolo)
+            if (s) return true;
+        return false;
+    }
+
+    static const char* getGrooveModeLabel (NeostepX1AudioProcessor::GrooveMode mode) noexcept
+    {
+        switch (mode)
+        {
+            case NeostepX1AudioProcessor::GrooveMode::Off:     return "OFF";
+            case NeostepX1AudioProcessor::GrooveMode::Swing:   return "SWING";
+            case NeostepX1AudioProcessor::GrooveMode::Shuffle: return "SHUFFLE";
+            case NeostepX1AudioProcessor::GrooveMode::Human:   return "HUMAN";
+            case NeostepX1AudioProcessor::GrooveMode::Drunk:   return "DRUNK";
+        }
+        return "OFF";
     }
 
     void drawViewButtons (juce::Graphics& g, int w, int h, float sx) const
@@ -391,6 +598,7 @@ private:
         const float stepFontH  = juce::jmax (16.0f, 32.0f * sx);
         const float trackFontH = juce::jmax (18.0f, 26.0f * sx);
         const float modeFontH  = juce::jmax (12.0f, 24.0f * sx);
+        const bool anySolo = hasAnySolo();
 
         for (int t = 0; t < numTracks; ++t)
         {
@@ -399,6 +607,11 @@ private:
             const bool isSelected = (t == selectedTrack);
             const bool isPitch    = trackPitchMode[st];
             const int ch          = juce::jlimit (0, 16, trackMidiChannel[st]);
+            const bool isMuted    = trackMute[st];
+            const bool isSoloed   = trackSolo[st];
+            const bool audible    = (! isMuted) && (! anySolo || isSoloed);
+            const auto grooveMode = trackGrooveMode[st];
+            const float grooveAmt = juce::jlimit (0.0f, 1.0f, trackGrooveAmount[st]);
             const int activeLen   = juce::jlimit (1, numSteps, trackLength[st]);
 
             const auto selRect = layout.scaleRect (row.trackSelect, w, h);
@@ -419,11 +632,34 @@ private:
             const juce::String chLabel = (ch == 0) ? "DEF" : ("CH " + juce::String (ch));
             g.drawText (chLabel, chRect, juce::Justification::centred, false);
 
+            // Mute & Solo
+            const auto muteRect = layout.scaleRect (row.mute, w, h);
+            g.setFont (lookAndFeel.getRajdhaniFont (modeFontH));
+            g.setColour (isMuted ? juce::Colour (0xffff5252) : juce::Colours::white);
+            g.drawText ("M", muteRect, juce::Justification::centred, false);
+
+            const auto soloRect = layout.scaleRect (row.solo, w, h);
+            g.setFont (lookAndFeel.getRajdhaniFont (modeFontH));
+            g.setColour (isSoloed ? juce::Colour (0xffffae00) : juce::Colours::white);
+            g.drawText ("S", soloRect, juce::Justification::centred, false);
+
             // Track-Länge (1..32) — nur Beschriftungsfarbe schalten
             const auto lenRect = layout.scaleRect (row.length, w, h);
             g.setFont (lookAndFeel.getRajdhaniFont (modeFontH));
             g.setColour (activeLen != stepsPerPage ? juce::Colour (0xffffae00) : juce::Colours::white);
             g.drawText ("LEN: " + juce::String (activeLen), lenRect, juce::Justification::centred, false);
+
+            // Groove-Modus & Groove-Knob
+            const bool grooveActive = (grooveMode != NeostepX1AudioProcessor::GrooveMode::Off) && (grooveAmt > 0.001f);
+            const auto grooveSelRect = layout.scaleRect (row.grooveSelect, w, h);
+            g.setFont (lookAndFeel.getRajdhaniFont (modeFontH));
+            g.setColour (grooveMode == NeostepX1AudioProcessor::GrooveMode::Drunk
+                             ? juce::Colour (0xffffae00)
+                             : (grooveActive ? juce::Colour (0xff00d4ff) : juce::Colours::white));
+            g.drawText (getGrooveModeLabel (grooveMode), grooveSelRect, juce::Justification::centred, false);
+
+            const auto knobRect = layout.scaleRect (row.grooveKnob, w, h);
+            drawGrooveKnob (g, knobRect, grooveAmt, grooveActive, sx);
 
             // 16 Steps der aktuellen Page (pageOffset = 0 oder 16)
             g.setFont (lookAndFeel.getRajdhaniFont (stepFontH));
@@ -433,11 +669,56 @@ private:
                 const auto padRect = layout.scaleRect (row.steps[static_cast<size_t> (col)], w, h);
                 const bool active  = stepActive[st][static_cast<size_t> (stepIdx)];
                 const bool current = (playheadStep[st] == stepIdx);
-                const bool inLen   = (stepIdx < activeLen);
+                const bool inLen   = (stepIdx < activeLen) && audible;
 
                 drawStepPad (g, padRect, stepIdx + 1, active, current, inLen, sx);
             }
         }
+    }
+
+    void drawGrooveKnob (juce::Graphics& g,
+                         juce::Rectangle<float> rect,
+                         float amount,
+                         bool active,
+                         float sx) const
+    {
+        const float stroke = juce::jmax (2.0f, 3.5f * sx);
+        const auto arcBounds = rect.reduced (stroke * 1.5f);
+        const float startAngle = juce::MathConstants<float>::pi * 1.2f;
+        const float endAngle   = juce::MathConstants<float>::pi * 2.8f;
+
+        juce::Path trackArc;
+        trackArc.addCentredArc (arcBounds.getCentreX(),
+                                arcBounds.getCentreY(),
+                                arcBounds.getWidth() * 0.5f,
+                                arcBounds.getHeight() * 0.5f,
+                                0.0f,
+                                startAngle,
+                                endAngle,
+                                true);
+        g.setColour (juce::Colour (0x33ffffff));
+        g.strokePath (trackArc, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        if (amount > 0.001f)
+        {
+            const float valueAngle = startAngle + (endAngle - startAngle) * juce::jlimit (0.0f, 1.0f, amount);
+            juce::Path valArc;
+            valArc.addCentredArc (arcBounds.getCentreX(),
+                                  arcBounds.getCentreY(),
+                                  arcBounds.getWidth() * 0.5f,
+                                  arcBounds.getHeight() * 0.5f,
+                                  0.0f,
+                                  startAngle,
+                                  valueAngle,
+                                  true);
+            g.setColour (active ? juce::Colour (0xff00d4ff) : juce::Colour (0x88ffffff));
+            g.strokePath (valArc, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        const int pct = static_cast<int> (std::round (amount * 100.0f));
+        g.setColour (active ? juce::Colours::white : juce::Colour (0xccffffff));
+        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (11.0f, 18.0f * sx)));
+        g.drawText (juce::String (pct) + "%", rect, juce::Justification::centred, false);
     }
 
     void draw2x16Grid (juce::Graphics& g, int w, int h, float sx) const
@@ -628,6 +909,10 @@ private:
     std::array<std::array<bool, numSteps>, numTracks> stepActive {};
     std::array<bool, numTracks> trackPitchMode {};
     std::array<int, numTracks> trackMidiChannel {};
+    std::array<bool, numTracks> trackMute {};
+    std::array<bool, numTracks> trackSolo {};
+    std::array<NeostepX1AudioProcessor::GrooveMode, numTracks> trackGrooveMode {};
+    std::array<float, numTracks> trackGrooveAmount {};
     std::array<int, numTracks> trackLength {};
     std::array<int, numTracks> playheadStep {};
 
@@ -639,12 +924,20 @@ private:
     int dragTrack        = -1;
     bool dragPaintState  = false;
 
+    bool isDraggingGrooveKnob = false;
+    int grooveDragTrack       = -1;
+    float grooveDragStartY    = 0.0f;
+    float grooveDragStartAmount = 0.0f;
+
     StepToggledCallback onStepToggled;
     TrackSelectedCallback onTrackSelected;
     ViewChangedCallback onViewChanged;
     PitchModeToggledCallback onPitchModeToggled;
     TrackChannelChangedCallback onTrackChannelChanged;
     TrackLengthChangedCallback onTrackLengthChanged;
+    TrackMuteChangedCallback onTrackMuteChanged;
+    TrackSoloChangedCallback onTrackSoloChanged;
+    TrackGrooveChangedCallback onTrackGrooveChanged;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StepGridOverlay)
 };

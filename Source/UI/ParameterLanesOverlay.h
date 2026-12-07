@@ -4,6 +4,7 @@
 #include <cmath>
 #include "NeostepLayout.h"
 #include "NeostepLookAndFeel.h"
+#include "StepGridOverlay.h"
 #include "../PluginProcessor.h"
 
 class ParameterLanesOverlay : public juce::Component
@@ -32,6 +33,20 @@ public:
         closeValueEditor (false);
     }
 
+    void setGridViewState (StepGridOverlay::ViewMode mode, int newPageOffset)
+    {
+        const int clampedOffset = (newPageOffset >= StepGridOverlay::stepsPerPage)
+                                    ? StepGridOverlay::stepsPerPage
+                                    : 0;
+        if (viewMode != mode || pageOffset != clampedOffset)
+        {
+            closeValueEditor (true);
+            viewMode = mode;
+            pageOffset = clampedOffset;
+            repaint();
+        }
+    }
+
     void refreshFromProcessor()
     {
         const int track = audioProcessor.getSelectedTrack();
@@ -56,8 +71,11 @@ public:
             const auto panelRect = layout.scaleRect (editingLane == 1 ? layout.lane1Panel : layout.lane2Panel, w, h);
             const float sy = static_cast<float> (h) / NeostepLayout::baseHeight;
             const int track = audioProcessor.getSelectedTrack();
-            const int stepCount = juce::jlimit (1, 16, audioProcessor.getTrackLength (track));
-            valueEditor->setBounds (getStepCellRect (panelRect, sy, stepCount, editingStep).toNearestInt());
+            const int totalLen = juce::jlimit (1, StepGridOverlay::numSteps, audioProcessor.getTrackLength (track));
+            const int laneOffset = getLaneStepOffset (editingLane, totalLen);
+            const int visibleSteps = getVisibleStepCountForOffset (totalLen, laneOffset);
+            const int localCol = juce::jlimit (0, juce::jmax (0, visibleSteps - 1), editingStep - laneOffset);
+            valueEditor->setBounds (getStepCellRect (panelRect, sy, juce::jmax (1, visibleSteps), localCol).toNearestInt());
         }
     }
 
@@ -86,10 +104,14 @@ public:
         const float sy = static_cast<float> (h) / NeostepLayout::baseHeight;
         const int track = audioProcessor.getSelectedTrack();
         const bool isPitch = audioProcessor.isTrackPitchMode (track);
-        const int stepCount = juce::jlimit (1, 16, audioProcessor.getTrackLength (track));
+        const int totalLen = juce::jlimit (1, StepGridOverlay::numSteps, audioProcessor.getTrackLength (track));
 
-        paintSingleLane (g, layout.scaleRect (layout.lane1Panel, w, h), lane1Tab, track, isPitch, stepCount, sy, 1);
-        paintSingleLane (g, layout.scaleRect (layout.lane2Panel, w, h), lane2Tab, track, isPitch, stepCount, sy, 2);
+        const int lane1Offset = getLaneStepOffset (1, totalLen);
+        const int lane2Offset = getLaneStepOffset (2, totalLen);
+        const LaneTab effectiveLane2Tab = (viewMode == StepGridOverlay::ViewMode::View2x16) ? lane1Tab : lane2Tab;
+
+        paintSingleLane (g, layout.scaleRect (layout.lane1Panel, w, h), lane1Tab, track, isPitch, totalLen, lane1Offset, sy, 1);
+        paintSingleLane (g, layout.scaleRect (layout.lane2Panel, w, h), effectiveLane2Tab, track, isPitch, totalLen, lane2Offset, sy, 2);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -105,12 +127,12 @@ public:
         if (l1.contains (e.position))
         {
             activeDragLane = 1;
-            handleLaneInteraction (l1, lane1Tab, e, true);
+            handleLaneInteraction (l1, 1, e, true);
         }
         else if (l2.contains (e.position))
         {
             activeDragLane = 2;
-            handleLaneInteraction (l2, lane2Tab, e, true);
+            handleLaneInteraction (l2, 2, e, true);
         }
     }
 
@@ -122,9 +144,9 @@ public:
         const int w = getWidth();
         const int h = getHeight();
         if (activeDragLane == 1)
-            handleLaneInteraction (layout.scaleRect (layout.lane1Panel, w, h), lane1Tab, e, false);
+            handleLaneInteraction (layout.scaleRect (layout.lane1Panel, w, h), 1, e, false);
         else if (activeDragLane == 2)
-            handleLaneInteraction (layout.scaleRect (layout.lane2Panel, w, h), lane2Tab, e, false);
+            handleLaneInteraction (layout.scaleRect (layout.lane2Panel, w, h), 2, e, false);
     }
 
     void mouseUp (const juce::MouseEvent&) override
@@ -138,7 +160,7 @@ public:
         const int h = getHeight();
         const float sy = static_cast<float> (h) / NeostepLayout::baseHeight;
         const int track = audioProcessor.getSelectedTrack();
-        const int stepCount = juce::jlimit (1, 16, audioProcessor.getTrackLength (track));
+        const int totalLen = juce::jlimit (1, StepGridOverlay::numSteps, audioProcessor.getTrackLength (track));
 
         const auto l1 = layout.scaleRect (layout.lane1Panel, w, h);
         const auto l2 = layout.scaleRect (layout.lane2Panel, w, h);
@@ -157,29 +179,51 @@ public:
         {
             laneIndex = 2;
             panelRect = l2;
-            tab = lane2Tab;
+            tab = (viewMode == StepGridOverlay::ViewMode::View2x16) ? lane1Tab : lane2Tab;
         }
         else
         {
             return;
         }
 
+        const int laneOffset = getLaneStepOffset (laneIndex, totalLen);
+        const int visibleSteps = getVisibleStepCountForOffset (totalLen, laneOffset);
+        if (visibleSteps <= 0)
+            return;
+
         const auto barsRect = getBarsArea (panelRect, sy);
         if (! barsRect.contains (e.position))
             return;
 
-        const float stepW = barsRect.getWidth() / static_cast<float> (stepCount);
-        const int stepIdx = juce::jlimit (0, stepCount - 1,
-                                         static_cast<int> ((e.position.x - barsRect.getX()) / stepW));
+        const float stepW = barsRect.getWidth() / static_cast<float> (visibleSteps);
+        const int localCol = juce::jlimit (0, visibleSteps - 1,
+                                          static_cast<int> ((e.position.x - barsRect.getX()) / stepW));
+        const int absStep = laneOffset + localCol;
 
-        openValueEditor (laneIndex, tab, track, stepIdx,
-                         getStepCellRect (panelRect, sy, stepCount, stepIdx));
+        openValueEditor (laneIndex, tab, track, absStep,
+                         getStepCellRect (panelRect, sy, visibleSteps, localCol));
     }
 
 private:
     static constexpr std::array<LaneTab, 6> allTabs {
         LaneTab::Pitch, LaneTab::Velocity, LaneTab::Gate, LaneTab::Prob, LaneTab::Cc1, LaneTab::Cc2
     };
+
+    int getLaneStepOffset (int laneNumber, int totalTrackLength) const noexcept
+    {
+        if (viewMode == StepGridOverlay::ViewMode::View2x16)
+            return (laneNumber == 1) ? 0 : StepGridOverlay::stepsPerPage;
+
+        if (totalTrackLength > StepGridOverlay::stepsPerPage)
+            return (laneNumber == 1) ? 0 : StepGridOverlay::stepsPerPage;
+
+        return pageOffset;
+    }
+
+    static int getVisibleStepCountForOffset (int totalTrackLength, int offset) noexcept
+    {
+        return juce::jlimit (0, StepGridOverlay::stepsPerPage, totalTrackLength - offset);
+    }
 
     static const char* getTabName (LaneTab tab) noexcept
     {
@@ -225,11 +269,11 @@ private:
     static juce::Rectangle<float> getStepCellRect (juce::Rectangle<float> panelRect,
                                                    float sy,
                                                    int stepCount,
-                                                   int stepIdx)
+                                                   int localCol)
     {
         const auto barsRect = getBarsArea (panelRect, sy);
-        const float stepW = barsRect.getWidth() / static_cast<float> (stepCount);
-        const float sx = barsRect.getX() + static_cast<float> (stepIdx) * stepW;
+        const float stepW = barsRect.getWidth() / static_cast<float> (juce::jmax (1, stepCount));
+        const float sx = barsRect.getX() + static_cast<float> (localCol) * stepW;
         return { sx + 2.0f, barsRect.getY(), juce::jmax (2.0f, stepW - 4.0f), barsRect.getHeight() };
     }
 
@@ -239,7 +283,6 @@ private:
         if (s.isEmpty())
             return -1;
 
-        // Reine Zahl: 0..127
         bool allDigits = true;
         for (int i = 0; i < s.length(); ++i)
         {
@@ -276,7 +319,8 @@ private:
                 semitone = (semitone + 1) % 12;
                 ++idx;
             }
-            else if (upper[idx] == 'B' && idx + 1 < upper.length() && (juce::CharacterFunctions::isDigit (upper[idx + 1]) || upper[idx + 1] == '-'))
+            else if (upper[idx] == 'B' && idx + 1 < upper.length()
+                     && (juce::CharacterFunctions::isDigit (upper[idx + 1]) || upper[idx + 1] == '-'))
             {
                 semitone = (semitone + 11) % 12;
                 ++idx;
@@ -288,7 +332,6 @@ private:
             return -1;
 
         const int octave = octStr.getIntValue();
-        // JUCE getMidiNoteName(..., octaveNumberForMiddleC = 3) nutzt (octave + 2) * 12 + semitone
         const int midiNote = (octave + 2) * 12 + semitone;
         return juce::jlimit (0, 127, midiNote);
     }
@@ -296,7 +339,7 @@ private:
     void openValueEditor (int laneIndex,
                           LaneTab tab,
                           int track,
-                          int stepIdx,
+                          int absStepIdx,
                           juce::Rectangle<float> cellRect)
     {
         closeValueEditor (false);
@@ -313,17 +356,17 @@ private:
 
         juce::String initialText;
         if (tab == LaneTab::Pitch)
-            initialText = juce::MidiMessage::getMidiNoteName (audioProcessor.getStepPitch (track, stepIdx), true, true, 3);
+            initialText = juce::MidiMessage::getMidiNoteName (audioProcessor.getStepPitch (track, absStepIdx), true, true, 3);
         else if (tab == LaneTab::Velocity)
-            initialText = juce::String (audioProcessor.getStepVelocity (track, stepIdx));
+            initialText = juce::String (audioProcessor.getStepVelocity (track, absStepIdx));
         else if (tab == LaneTab::Gate)
-            initialText = juce::String (static_cast<int> (std::round (audioProcessor.getStepGate (track, stepIdx) * 100.0f)));
+            initialText = juce::String (static_cast<int> (std::round (audioProcessor.getStepGate (track, absStepIdx) * 100.0f)));
         else if (tab == LaneTab::Prob)
-            initialText = juce::String (static_cast<int> (std::round (audioProcessor.getStepProb (track, stepIdx) * 100.0f)));
+            initialText = juce::String (static_cast<int> (std::round (audioProcessor.getStepProb (track, absStepIdx) * 100.0f)));
         else if (tab == LaneTab::Cc1)
-            initialText = juce::String (audioProcessor.getStepCc1 (track, stepIdx));
+            initialText = juce::String (audioProcessor.getStepCc1 (track, absStepIdx));
         else if (tab == LaneTab::Cc2)
-            initialText = juce::String (audioProcessor.getStepCc2 (track, stepIdx));
+            initialText = juce::String (audioProcessor.getStepCc2 (track, absStepIdx));
 
         editor->setText (initialText, false);
         editor->selectAll();
@@ -331,7 +374,7 @@ private:
         editingLane = laneIndex;
         editingTab = tab;
         editingTrack = track;
-        editingStep = stepIdx;
+        editingStep = absStepIdx;
 
         editor->onReturnKey = [this] { closeValueEditor (true); };
         editor->onEscapeKey = [this] { closeValueEditor (false); };
@@ -410,13 +453,15 @@ private:
                           LaneTab activeTab,
                           int track,
                           bool isPitchMode,
-                          int stepCount,
+                          int totalTrackLength,
+                          int stepOffset,
                           float sy,
                           int laneNumber)
     {
         juce::ignoreUnused (isPitchMode);
 
         const juce::Colour cyanCol  (0xff00d4ff);
+        const juce::Colour amberCol (0xffffae00);
         const juce::Colour whiteCol (0xffffffff);
         const juce::Colour dimCol   (0xff6e7781);
         const juce::Colour barBg    (0xff141b26);
@@ -433,16 +478,47 @@ private:
             g.drawText (getTabName (tab), tabs[i], juce::Justification::centred, false);
         }
 
-        const auto barsRect = getBarsArea (panelRect, sy);
-        const float stepW = barsRect.getWidth() / static_cast<float> (stepCount);
-
-        for (int s = 0; s < stepCount; ++s)
+        const bool showRangeTag = (viewMode == StepGridOverlay::ViewMode::View2x16)
+                               || (totalTrackLength > StepGridOverlay::stepsPerPage);
+        if (showRangeTag)
         {
-            if (valueEditor != nullptr && editingLane == laneNumber && editingStep == s)
+            const auto lastTab = tabs.back();
+            juce::Rectangle<float> rangeTag (lastTab.getRight() + 14.0f * sy,
+                                             lastTab.getY(),
+                                             juce::jmax (40.0f, panelRect.getRight() - lastTab.getRight() - 26.0f * sy),
+                                             lastTab.getHeight());
+            g.setColour (amberCol);
+            g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (10.0f, 20.0f * sy)));
+            g.drawText (stepOffset >= StepGridOverlay::stepsPerPage ? "STEPS 17-32" : "STEPS 1-16",
+                        rangeTag,
+                        juce::Justification::centredRight,
+                        false);
+        }
+
+        const auto barsRect = getBarsArea (panelRect, sy);
+        const int visibleSteps = getVisibleStepCountForOffset (totalTrackLength, stepOffset);
+
+        if (visibleSteps <= 0)
+        {
+            g.setColour (barBg.withAlpha (0.55f));
+            g.fillRoundedRectangle (barsRect, 3.0f);
+            g.setColour (dimCol);
+            g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (10.0f, 20.0f * sy)));
+            g.drawText ("STEPS 17-32 INACTIVE (TRACK LEN " + juce::String (totalTrackLength) + ")",
+                        barsRect,
+                        juce::Justification::centred,
+                        false);
+            return;
+        }
+
+        for (int col = 0; col < visibleSteps; ++col)
+        {
+            const int absStep = stepOffset + col;
+            if (valueEditor != nullptr && editingLane == laneNumber && editingStep == absStep)
                 continue;
 
-            const auto cell = getStepCellRect (panelRect, sy, stepCount, s);
-            const bool active = audioProcessor.isStepActive (track, s);
+            const auto cell = getStepCellRect (panelRect, sy, visibleSteps, col);
+            const bool active = audioProcessor.isStepActive (track, absStep);
 
             g.setColour (barBg);
             g.fillRoundedRectangle (cell, 3.0f);
@@ -452,37 +528,37 @@ private:
 
             if (activeTab == LaneTab::Pitch)
             {
-                const int note = audioProcessor.getStepPitch (track, s);
+                const int note = audioProcessor.getStepPitch (track, absStep);
                 normVal = juce::jlimit (0.0f, 1.0f, static_cast<float> (note) / 127.0f);
                 valueLabel = juce::MidiMessage::getMidiNoteName (note, true, true, 3);
             }
             else if (activeTab == LaneTab::Gate)
             {
-                const float gate = audioProcessor.getStepGate (track, s);
+                const float gate = audioProcessor.getStepGate (track, absStep);
                 normVal = juce::jlimit (0.0f, 1.0f, gate);
                 valueLabel = juce::String (static_cast<int> (std::round (gate * 100.0f))) + "%";
             }
             else if (activeTab == LaneTab::Prob)
             {
-                const float prob = audioProcessor.getStepProb (track, s);
+                const float prob = audioProcessor.getStepProb (track, absStep);
                 normVal = juce::jlimit (0.0f, 1.0f, prob);
                 valueLabel = juce::String (static_cast<int> (std::round (prob * 100.0f))) + "%";
             }
             else if (activeTab == LaneTab::Velocity)
             {
-                const int vel = audioProcessor.getStepVelocity (track, s);
+                const int vel = audioProcessor.getStepVelocity (track, absStep);
                 normVal = juce::jlimit (0.0f, 1.0f, static_cast<float> (vel) / 127.0f);
                 valueLabel = juce::String (vel);
             }
             else if (activeTab == LaneTab::Cc1)
             {
-                const int c1 = audioProcessor.getStepCc1 (track, s);
+                const int c1 = audioProcessor.getStepCc1 (track, absStep);
                 normVal = juce::jlimit (0.0f, 1.0f, static_cast<float> (c1) / 127.0f);
                 valueLabel = juce::String (c1);
             }
             else if (activeTab == LaneTab::Cc2)
             {
-                const int c2 = audioProcessor.getStepCc2 (track, s);
+                const int c2 = audioProcessor.getStepCc2 (track, absStep);
                 normVal = juce::jlimit (0.0f, 1.0f, static_cast<float> (c2) / 127.0f);
                 valueLabel = juce::String (c2);
             }
@@ -499,12 +575,15 @@ private:
     }
 
     void handleLaneInteraction (juce::Rectangle<float> panelRect,
-                               LaneTab& targetTab,
+                               int laneNumber,
                                const juce::MouseEvent& e,
                                bool isClick)
     {
         const float sy = static_cast<float> (getHeight()) / NeostepLayout::baseHeight;
         const int track = audioProcessor.getSelectedTrack();
+        LaneTab& targetTab = (viewMode == StepGridOverlay::ViewMode::View2x16 || laneNumber == 1)
+                                ? lane1Tab
+                                : lane2Tab;
 
         if (isClick)
         {
@@ -521,44 +600,50 @@ private:
             }
         }
 
-        const int stepCount = juce::jlimit (1, 16, audioProcessor.getTrackLength (track));
+        const int totalLen = juce::jlimit (1, StepGridOverlay::numSteps, audioProcessor.getTrackLength (track));
+        const int laneOffset = getLaneStepOffset (laneNumber, totalLen);
+        const int visibleSteps = getVisibleStepCountForOffset (totalLen, laneOffset);
+        if (visibleSteps <= 0)
+            return;
+
         const auto barsRect = getBarsArea (panelRect, sy);
         if (! barsRect.contains (e.position))
             return;
 
-        const float stepW = barsRect.getWidth() / static_cast<float> (stepCount);
-        const int stepIdx = juce::jlimit (0, stepCount - 1,
-                                         static_cast<int> ((e.position.x - barsRect.getX()) / stepW));
+        const float stepW = barsRect.getWidth() / static_cast<float> (visibleSteps);
+        const int localCol = juce::jlimit (0, visibleSteps - 1,
+                                          static_cast<int> ((e.position.x - barsRect.getX()) / stepW));
+        const int absStep = laneOffset + localCol;
         const float normY = juce::jlimit (0.0f, 1.0f,
                                           1.0f - ((e.position.y - barsRect.getY()) / barsRect.getHeight()));
 
         if (targetTab == LaneTab::Pitch)
         {
             const int note = juce::jlimit (24, 96, static_cast<int> (std::round (24.0f + normY * 72.0f)));
-            audioProcessor.setStepPitch (track, stepIdx, note);
+            audioProcessor.setStepPitch (track, absStep, note);
         }
         else if (targetTab == LaneTab::Gate)
         {
-            audioProcessor.setStepGate (track, stepIdx, juce::jlimit (0.05f, 1.0f, normY));
+            audioProcessor.setStepGate (track, absStep, juce::jlimit (0.05f, 1.0f, normY));
         }
         else if (targetTab == LaneTab::Prob)
         {
-            audioProcessor.setStepProb (track, stepIdx, normY);
+            audioProcessor.setStepProb (track, absStep, normY);
         }
         else if (targetTab == LaneTab::Velocity)
         {
             const int vel = juce::jlimit (1, 127, static_cast<int> (std::round (normY * 127.0f)));
-            audioProcessor.setStepVelocity (track, stepIdx, vel);
+            audioProcessor.setStepVelocity (track, absStep, vel);
         }
         else if (targetTab == LaneTab::Cc1)
         {
             const int c1 = juce::jlimit (0, 127, static_cast<int> (std::round (normY * 127.0f)));
-            audioProcessor.setStepCc1 (track, stepIdx, c1);
+            audioProcessor.setStepCc1 (track, absStep, c1);
         }
         else if (targetTab == LaneTab::Cc2)
         {
             const int c2 = juce::jlimit (0, 127, static_cast<int> (std::round (normY * 127.0f)));
-            audioProcessor.setStepCc2 (track, stepIdx, c2);
+            audioProcessor.setStepCc2 (track, absStep, c2);
         }
 
         repaint();
@@ -567,6 +652,9 @@ private:
     NeostepX1AudioProcessor& audioProcessor;
     const NeostepLayout& layout;
     const NeostepLookAndFeel& lookAndFeel;
+
+    StepGridOverlay::ViewMode viewMode = StepGridOverlay::ViewMode::View1x16;
+    int pageOffset = 0;
 
     std::unique_ptr<juce::TextEditor> valueEditor;
     int editingLane = 0;

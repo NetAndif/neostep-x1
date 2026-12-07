@@ -31,6 +31,9 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
     {
         stepGridOverlay.setTrackPitchMode (t, audioProcessor.isTrackPitchMode (t));
         stepGridOverlay.setTrackMidiChannel (t, audioProcessor.getTrackMidiChannel (t));
+        stepGridOverlay.setTrackMute (t, audioProcessor.isTrackMute (t));
+        stepGridOverlay.setTrackSolo (t, audioProcessor.isTrackSolo (t));
+        stepGridOverlay.setTrackGroove (t, audioProcessor.getTrackGrooveMode (t), audioProcessor.getTrackGrooveAmount (t));
         stepGridOverlay.setTrackLength (t, audioProcessor.getTrackLength (t));
 
         for (int s = 0; s < StepGridOverlay::numSteps; ++s)
@@ -57,9 +60,32 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
         audioProcessor.setTrackMidiChannel (trackIndex, newChannel);
     });
 
+    stepGridOverlay.setOnTrackMuteChanged ([this] (int trackIndex, bool isMuted)
+    {
+        audioProcessor.setTrackMute (trackIndex, isMuted);
+    });
+
+    stepGridOverlay.setOnTrackSoloChanged ([this] (int trackIndex, bool isSoloed)
+    {
+        audioProcessor.setTrackSolo (trackIndex, isSoloed);
+    });
+
+    stepGridOverlay.setOnTrackGrooveChanged ([this] (int trackIndex,
+                                                    NeostepX1AudioProcessor::GrooveMode mode,
+                                                    float amount)
+    {
+        audioProcessor.setTrackGrooveMode (trackIndex, mode);
+        audioProcessor.setTrackGrooveAmount (trackIndex, amount);
+    });
+
     stepGridOverlay.setOnTrackLengthChanged ([this] (int trackIndex, int newLength)
     {
         audioProcessor.setTrackLength (trackIndex, newLength);
+    });
+
+    stepGridOverlay.setOnViewChanged ([this] (StepGridOverlay::ViewMode mode, int pageOffset)
+    {
+        parameterLanesOverlay.setGridViewState (mode, pageOffset);
     });
 
     setResizable (true, true);
@@ -110,6 +136,9 @@ void NeostepX1AudioProcessorEditor::timerCallback()
         {
             stepGridOverlay.setTrackPitchMode (t, audioProcessor.isTrackPitchMode (t));
             stepGridOverlay.setTrackMidiChannel (t, audioProcessor.getTrackMidiChannel (t));
+            stepGridOverlay.setTrackMute (t, audioProcessor.isTrackMute (t));
+            stepGridOverlay.setTrackSolo (t, audioProcessor.isTrackSolo (t));
+            stepGridOverlay.setTrackGroove (t, audioProcessor.getTrackGrooveMode (t), audioProcessor.getTrackGrooveAmount (t));
             stepGridOverlay.setTrackLength (t, audioProcessor.getTrackLength (t));
 
             for (int s = 0; s < StepGridOverlay::numSteps; ++s)

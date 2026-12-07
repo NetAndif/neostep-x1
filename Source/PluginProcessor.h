@@ -25,6 +25,15 @@ public:
         Dub
     };
 
+    enum class GrooveMode
+    {
+        Off,
+        Swing,
+        Shuffle,
+        Human,
+        Drunk
+    };
+
     NeostepX1AudioProcessor();
     ~NeostepX1AudioProcessor() override;
 
@@ -81,6 +90,23 @@ public:
     // 0 = DEF (nutzt Default-Ausgangskanal je nach PITCH/DRUM), 1..16 = fester Ausgangskanal
     void setTrackMidiChannel (int trackIndex, int channel) noexcept;
     int getTrackMidiChannel (int trackIndex) const noexcept;
+
+    void setTrackMute (int trackIndex, bool muted) noexcept;
+    void toggleTrackMute (int trackIndex) noexcept;
+    bool isTrackMute (int trackIndex) const noexcept;
+
+    void setTrackSolo (int trackIndex, bool soloed) noexcept;
+    void toggleTrackSolo (int trackIndex) noexcept;
+    bool isTrackSolo (int trackIndex) const noexcept;
+    bool hasAnySoloTrack() const noexcept;
+    bool isTrackAudible (int trackIndex) const noexcept;
+
+    void setTrackGrooveMode (int trackIndex, GrooveMode mode) noexcept;
+    void cycleTrackGrooveMode (int trackIndex, int delta = 1) noexcept;
+    GrooveMode getTrackGrooveMode (int trackIndex) const noexcept;
+
+    void setTrackGrooveAmount (int trackIndex, float amount) noexcept;
+    float getTrackGrooveAmount (int trackIndex) const noexcept;
 
     // 0 = ALL (alle Kanäle beim Recording annehmen), 1..16 = gezielt filtern
     void setRecordingInputChannel (int channel) noexcept;
@@ -147,11 +173,30 @@ private:
         int remainingSamples = 0;
     };
 
+    struct PendingGrooveNote
+    {
+        bool active = false;
+        int channel = 1;
+        int noteNumber = 60;
+        int velocity = 100;
+        int gateSamples = 1;
+        int delaySamples = 0;
+    };
+
     void bumpStateRevision() noexcept;
     void resetSequenceToStart (int initialPlayheadValue) noexcept;
     void flushPendingNoteOffs (juce::MidiBuffer& midiMessages, int sampleOffset) noexcept;
+    void clearPendingGrooveNotes() noexcept;
     int resolveTrackOutputChannel (int trackIndex, bool isPitchMode) const noexcept;
     void applyModeNoteDefaultsOnSwitch (int trackIndex, bool newPitchMode) noexcept;
+    bool shouldTrackPlay (int trackIndex) const noexcept;
+    int computeGrooveDelaySamples (int trackIndex, int stepIndex, double samplesPerStep) noexcept;
+    void triggerNoteNow (juce::MidiBuffer& midiMessages,
+                         int sampleOffset,
+                         int midiChannel,
+                         int noteNumber,
+                         int velocity,
+                         int gateSamples) noexcept;
 
     //==============================================================================
     std::array<std::array<std::atomic<bool>, numSteps>, numTracks> stepActive;
@@ -163,13 +208,20 @@ private:
     std::array<std::array<std::atomic<int>, numSteps>, numTracks> stepCc1;
     std::array<std::array<std::atomic<int>, numSteps>, numTracks> stepCc2;
 
+    std::array<std::array<std::atomic<bool>, numSteps>, numTracks> liveClearedStepInCycle;
+
     std::array<std::atomic<int>, numTracks> trackLength;
     std::array<std::atomic<bool>, numTracks> trackPitchMode;
     std::array<std::atomic<int>, numTracks> trackMidiChannel;
+    std::array<std::atomic<bool>, numTracks> trackMute;
+    std::array<std::atomic<bool>, numTracks> trackSolo;
+    std::array<std::atomic<GrooveMode>, numTracks> trackGrooveMode;
+    std::array<std::atomic<float>, numTracks> trackGrooveAmount;
     std::array<std::atomic<bool>, numTracks> liveClearedTrackInCycle;
     std::array<std::atomic<int>, numTracks> playheadStep;
 
     std::array<PendingNoteOff, 32> pendingNoteOffs {};
+    std::array<PendingGrooveNote, 32> pendingGrooveNotes {};
     std::atomic<bool> needsAllNotesOff { false };
     juce::Random stepRandom;
 
@@ -192,6 +244,7 @@ private:
 
     double currentSampleRate = 44100.0;
     double stepProgressSamples = 0.0;
+    int64_t masterStepCounter = -1;
     bool hasStartedOnce = false;
     int64_t lastTapTimeMs = 0;
 

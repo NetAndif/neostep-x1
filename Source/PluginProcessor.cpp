@@ -21,6 +21,42 @@ namespace
             tokens.add (juce::String (arr[static_cast<size_t> (s)].load (std::memory_order_relaxed), 3));
         return tokens.joinIntoString (",");
     }
+
+    const char* grooveModeToName (NeostepX1AudioProcessor::GrooveMode mode) noexcept
+    {
+        switch (mode)
+        {
+            case NeostepX1AudioProcessor::GrooveMode::Off:     return "OFF";
+            case NeostepX1AudioProcessor::GrooveMode::Swing:   return "SWING";
+            case NeostepX1AudioProcessor::GrooveMode::Shuffle: return "SHUFFLE";
+            case NeostepX1AudioProcessor::GrooveMode::Human:   return "HUMAN";
+            case NeostepX1AudioProcessor::GrooveMode::Drunk:   return "DRUNK";
+        }
+        return "OFF";
+    }
+
+    NeostepX1AudioProcessor::GrooveMode grooveModeFromString (const juce::String& raw) noexcept
+    {
+        const juce::String s = raw.trim().toUpperCase();
+        if (s == "SWING")   return NeostepX1AudioProcessor::GrooveMode::Swing;
+        if (s == "SHUFFLE") return NeostepX1AudioProcessor::GrooveMode::Shuffle;
+        if (s == "HUMAN")   return NeostepX1AudioProcessor::GrooveMode::Human;
+        if (s == "DRUNK")   return NeostepX1AudioProcessor::GrooveMode::Drunk;
+        return NeostepX1AudioProcessor::GrooveMode::Off;
+    }
+
+    // Reproduzierbarer Hash für HUMAN/DRUNK-Nuancen ohne Audio-Thread-Allokation
+    double deterministicStepNoise (int64_t stepTick, int trackIdx, int stepIdx) noexcept
+    {
+        uint64_t x = static_cast<uint64_t> (stepTick + 1) * 0x9e3779b97f4a7c15ULL;
+        x ^= static_cast<uint64_t> (trackIdx + 1) * 0xbf58476d1ce4e5b9ULL;
+        x ^= static_cast<uint64_t> (stepIdx + 1) * 0x94d049bb133111ebULL;
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+        x = x ^ (x >> 31);
+        const double u = static_cast<double> (x & 0x001fffffffffffffULL) / static_cast<double> (0x0020000000000000ULL);
+        return (u * 2.0) - 1.0; // -1.0 .. +1.0
+    }
 }
 
 NeostepX1AudioProcessor::NeostepX1AudioProcessor()
@@ -42,6 +78,10 @@ NeostepX1AudioProcessor::NeostepX1AudioProcessor()
     for (auto& track : stepFiredInCycle)
         for (auto& f : track)
             f.store (false, std::memory_order_relaxed);
+
+    for (auto& track : liveClearedStepInCycle)
+        for (auto& c : track)
+            c.store (false, std::memory_order_relaxed);
 
     for (int t = 0; t < numTracks; ++t)
     {
@@ -81,6 +121,18 @@ NeostepX1AudioProcessor::NeostepX1AudioProcessor()
 
     for (auto& ch : trackMidiChannel)
         ch.store (0, std::memory_order_relaxed); // 0 = DEF
+
+    for (auto& m : trackMute)
+        m.store (false, std::memory_order_relaxed);
+
+    for (auto& so : trackSolo)
+        so.store (false, std::memory_order_relaxed);
+
+    for (auto& gm : trackGrooveMode)
+        gm.store (GrooveMode::Off, std::memory_order_relaxed);
+
+    for (auto& ga : trackGrooveAmount)
+        ga.store (0.0f, std::memory_order_relaxed);
 
     for (auto& c : liveClearedTrackInCycle)
         c.store (false, std::memory_order_relaxed);
@@ -180,6 +232,7 @@ void NeostepX1AudioProcessor::prepareToPlay (double sampleRate, int)
 {
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     stepProgressSamples = 0.0;
+    masterStepCounter = -1;
     lastHostPlaying = false;
     lastHostPpq = 0.0;
     lastHostTimeSec = 0.0;
@@ -188,9 +241,14 @@ void NeostepX1AudioProcessor::prepareToPlay (double sampleRate, int)
     for (auto& c : liveClearedTrackInCycle)
         c.store (false, std::memory_order_relaxed);
 
+    for (auto& track : liveClearedStepInCycle)
+        for (auto& c : track)
+            c.store (false, std::memory_order_relaxed);
+
     for (auto& p : pendingNoteOffs)
         p.active = false;
 
+    clearPendingGrooveNotes();
     needsAllNotesOff.store (false, std::memory_order_relaxed);
 }
 
@@ -231,6 +289,46 @@ void NeostepX1AudioProcessor::flushPendingNoteOffs (juce::MidiBuffer& midiMessag
     }
 }
 
+void NeostepX1AudioProcessor::clearPendingGrooveNotes() noexcept
+{
+    for (auto& g : pendingGrooveNotes)
+        g.active = false;
+}
+
+void NeostepX1AudioProcessor::triggerNoteNow (juce::MidiBuffer& midiMessages,
+                                             int sampleOffset,
+                                             int midiChannel,
+                                             int noteNumber,
+                                             int velocity,
+                                             int gateSamples) noexcept
+{
+    const int clampedOffset = juce::jlimit (0, juce::jmax (0, sampleOffset), sampleOffset);
+
+    for (auto& p : pendingNoteOffs)
+    {
+        if (p.active && p.channel == midiChannel && p.noteNumber == noteNumber)
+        {
+            midiMessages.addEvent (juce::MidiMessage::noteOff (p.channel, p.noteNumber), clampedOffset);
+            p.active = false;
+        }
+    }
+
+    midiMessages.addEvent (juce::MidiMessage::noteOn (midiChannel, noteNumber, static_cast<juce::uint8> (velocity)),
+                           clampedOffset);
+
+    for (auto& p : pendingNoteOffs)
+    {
+        if (! p.active)
+        {
+            p.active = true;
+            p.channel = midiChannel;
+            p.noteNumber = noteNumber;
+            p.remainingSamples = juce::jmax (1, gateSamples);
+            break;
+        }
+    }
+}
+
 int NeostepX1AudioProcessor::resolveTrackOutputChannel (int trackIndex, bool isPitchMode) const noexcept
 {
     if (trackIndex >= 0 && trackIndex < numTracks)
@@ -246,6 +344,78 @@ int NeostepX1AudioProcessor::resolveTrackOutputChannel (int trackIndex, bool isP
     return juce::jlimit (1, 16, fallback);
 }
 
+bool NeostepX1AudioProcessor::shouldTrackPlay (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return false;
+
+    const auto st = static_cast<size_t> (trackIndex);
+    if (trackMute[st].load (std::memory_order_acquire))
+        return false;
+
+    if (hasAnySoloTrack())
+        return trackSolo[st].load (std::memory_order_acquire);
+
+    return true;
+}
+
+int NeostepX1AudioProcessor::computeGrooveDelaySamples (int trackIndex,
+                                                      int stepIndex,
+                                                      double samplesPerStep) noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return 0;
+
+    const auto st = static_cast<size_t> (trackIndex);
+    const auto mode = trackGrooveMode[st].load (std::memory_order_acquire);
+    const float amt = juce::jlimit (0.0f, 1.0f, trackGrooveAmount[st].load (std::memory_order_relaxed));
+
+    if (mode == GrooveMode::Off || amt <= 0.0001f)
+        return 0;
+
+    const bool isOffBeat = ((stepIndex % 2) == 1);
+    double ratio = 0.0;
+
+    switch (mode)
+    {
+        case GrooveMode::Off:
+            ratio = 0.0;
+            break;
+
+        case GrooveMode::Swing:
+            if (isOffBeat)
+                ratio = 0.45 * static_cast<double> (amt);
+            break;
+
+        case GrooveMode::Shuffle:
+            if (isOffBeat)
+                ratio = 0.60 * static_cast<double> (amt);
+            else
+                ratio = -0.05 * static_cast<double> (amt);
+            break;
+
+        case GrooveMode::Human:
+        {
+            const double n = deterministicStepNoise (masterStepCounter, trackIndex, stepIndex);
+            ratio = n * 0.12 * static_cast<double> (amt);
+            break;
+        }
+
+        case GrooveMode::Drunk:
+        {
+            // Träges, laid-back Ansetzen mit Zieltreue: leichte Nachlauf-Verzögerung ohne in den nächsten Step zu kippen
+            const double n = deterministicStepNoise (masterStepCounter, trackIndex, stepIndex);
+            const double baseLag = (isOffBeat ? 0.34 : 0.16) * static_cast<double> (amt);
+            const double sluggishWobble = ((n + 1.0) * 0.5) * 0.14 * static_cast<double> (amt);
+            ratio = juce::jlimit (0.0, 0.72, baseLag + sluggishWobble);
+            break;
+        }
+    }
+
+    const int delay = static_cast<int> (std::round (samplesPerStep * ratio));
+    return juce::jlimit (0, juce::jmax (0, static_cast<int> (samplesPerStep) - 2), delay);
+}
+
 void NeostepX1AudioProcessor::resetSequenceToStart (int initialPlayheadValue) noexcept
 {
     for (auto& p : playheadStep)
@@ -255,11 +425,17 @@ void NeostepX1AudioProcessor::resetSequenceToStart (int initialPlayheadValue) no
         for (auto& f : track)
             f.store (false, std::memory_order_relaxed);
 
+    for (auto& track : liveClearedStepInCycle)
+        for (auto& c : track)
+            c.store (false, std::memory_order_relaxed);
+
     for (auto& c : liveClearedTrackInCycle)
         c.store (false, std::memory_order_relaxed);
 
+    clearPendingGrooveNotes();
     stepRecordCursor.store (0, std::memory_order_relaxed);
     stepProgressSamples = 0.0;
+    masterStepCounter = -1;
     hasStartedOnce = false;
     needsAllNotesOff.store (true, std::memory_order_release);
 }
@@ -279,7 +455,10 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         return;
 
     if (needsAllNotesOff.exchange (false, std::memory_order_acq_rel))
+    {
         flushPendingNoteOffs (midiMessages, 0);
+        clearPendingGrooveNotes();
+    }
 
     for (auto& p : pendingNoteOffs)
     {
@@ -350,14 +529,14 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     {
         const bool ppqAtZero     = hasPpq && (currentPpq <= 0.001);
         const bool secAtZero     = hasTimeSec && (currentTimeSec <= 0.001);
-        const bool samplesAtZero = hasTimeSamples && (currentTimeSamples <= 64);
+        const bool samplesAtZero = hasTimeSamples && (currentTimeSamples <= 256);
 
         const bool isAtStart = ppqAtZero || secAtZero || samplesAtZero;
 
         const bool movedBackToStart =
             (hasPpq && ppqAtZero && lastHostPpq > 0.001)
          || (hasTimeSec && secAtZero && lastHostTimeSec > 0.001)
-         || (hasTimeSamples && samplesAtZero && lastHostTimeSamples > 64);
+         || (hasTimeSamples && samplesAtZero && lastHostTimeSamples > 256);
 
         if (movedBackToStart || (! hostIsPlaying && isAtStart && currentState == TransportState::Paused))
         {
@@ -458,9 +637,18 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             if (activeMode == RecordMode::Live && ! liveClearedTrackInCycle[stTarget].load (std::memory_order_relaxed))
             {
                 for (int s = 0; s < targetLen; ++s)
+                {
                     stepActive[stTarget][static_cast<size_t> (s)].store (false, std::memory_order_relaxed);
+                    liveClearedStepInCycle[stTarget][static_cast<size_t> (s)].store (false, std::memory_order_relaxed);
+                }
 
                 liveClearedTrackInCycle[stTarget].store (true, std::memory_order_relaxed);
+            }
+
+            if (activeMode == RecordMode::Live && ! liveClearedStepInCycle[stTarget][ss].load (std::memory_order_relaxed))
+            {
+                stepActive[stTarget][ss].store (false, std::memory_order_relaxed);
+                liveClearedStepInCycle[stTarget][ss].store (true, std::memory_order_relaxed);
             }
 
             stepActive[stTarget][ss].store (true, std::memory_order_relaxed);
@@ -482,8 +670,25 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     for (int sample = 0; sample < numSamples; ++sample)
     {
+        for (auto& g : pendingGrooveNotes)
+        {
+            if (! g.active)
+                continue;
+
+            if (g.delaySamples <= 0)
+            {
+                triggerNoteNow (midiMessages, sample, g.channel, g.noteNumber, g.velocity, g.gateSamples);
+                g.active = false;
+            }
+            else
+            {
+                --g.delaySamples;
+            }
+        }
+
         if (stepProgressSamples <= 0.0)
         {
+            ++masterStepCounter;
             bool anyTrackStillRunning = false;
 
             for (int t = 0; t < numTracks; ++t)
@@ -492,25 +697,28 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 const int activeLength = juce::jlimit (1, numSteps, trackLength[st].load (std::memory_order_relaxed));
                 const int curStep = playheadStep[st].load (std::memory_order_relaxed);
 
-                int nextStep = curStep + 1;
-                if (nextStep >= activeLength)
+                int nextStep = 0;
+                if (isLoop)
                 {
-                    if (isLoop)
+                    nextStep = static_cast<int> (masterStepCounter % static_cast<int64_t> (activeLength));
+                    if (nextStep == 0)
                     {
-                        nextStep = 0;
                         for (auto& f : stepFiredInCycle[st])
                             f.store (false, std::memory_order_relaxed);
+                        for (auto& c : liveClearedStepInCycle[st])
+                            c.store (false, std::memory_order_relaxed);
                         liveClearedTrackInCycle[st].store (false, std::memory_order_relaxed);
-                        anyTrackStillRunning = true;
                     }
-                    else
+                    anyTrackStillRunning = true;
+                }
+                else
+                {
+                    nextStep = curStep + 1;
+                    if (nextStep >= activeLength)
                     {
                         nextStep = activeLength - 1;
                         continue;
                     }
-                }
-                else
-                {
                     anyTrackStillRunning = true;
                 }
 
@@ -522,6 +730,9 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                 {
                     stepFiredInCycle[st][ss].store (true, std::memory_order_relaxed);
 
+                    if (! shouldTrackPlay (t))
+                        continue;
+
                     const float prob = juce::jlimit (0.0f, 1.0f, stepProb[st][ss].load (std::memory_order_relaxed));
                     if (prob <= 0.0f || (prob < 1.0f && stepRandom.nextFloat() >= prob))
                         continue;
@@ -532,36 +743,32 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                     const float gateRatio = juce::jlimit (0.05f, 1.0f, stepGate[st][ss].load (std::memory_order_relaxed));
                     const int gateSamples = juce::jmax (1, static_cast<int> (std::round (samplesPerStep * gateRatio)));
                     const int midiChannel = resolveTrackOutputChannel (t, isPitch);
+                    const int delaySamples = computeGrooveDelaySamples (t, nextStep, samplesPerStep);
 
-                    for (auto& p : pendingNoteOffs)
+                    if (delaySamples <= 0)
                     {
-                        if (p.active && p.channel == midiChannel && p.noteNumber == noteNumber)
-                        {
-                            midiMessages.addEvent (juce::MidiMessage::noteOff (p.channel, p.noteNumber), sample);
-                            p.active = false;
-                        }
-                    }
-
-                    midiMessages.addEvent (juce::MidiMessage::noteOn (midiChannel, noteNumber, static_cast<juce::uint8> (velocity)), sample);
-
-                    const int noteOffSample = sample + gateSamples;
-                    if (noteOffSample < numSamples)
-                    {
-                        midiMessages.addEvent (juce::MidiMessage::noteOff (midiChannel, noteNumber), noteOffSample);
+                        triggerNoteNow (midiMessages, sample, midiChannel, noteNumber, velocity, gateSamples);
                     }
                     else
                     {
-                        for (auto& p : pendingNoteOffs)
+                        bool queued = false;
+                        for (auto& g : pendingGrooveNotes)
                         {
-                            if (! p.active)
+                            if (! g.active)
                             {
-                                p.active = true;
-                                p.channel = midiChannel;
-                                p.noteNumber = noteNumber;
-                                p.remainingSamples = noteOffSample - numSamples;
+                                g.active = true;
+                                g.channel = midiChannel;
+                                g.noteNumber = noteNumber;
+                                g.velocity = velocity;
+                                g.gateSamples = gateSamples;
+                                g.delaySamples = delaySamples;
+                                queued = true;
                                 break;
                             }
                         }
+
+                        if (! queued)
+                            triggerNoteNow (midiMessages, sample, midiChannel, noteNumber, velocity, gateSamples);
                     }
                 }
             }
@@ -593,7 +800,7 @@ juce::AudioProcessorEditor* NeostepX1AudioProcessor::createEditor()
 void NeostepX1AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::ValueTree state ("NeostepX1State");
-    state.setProperty ("version", 5, nullptr);
+    state.setProperty ("version", 6, nullptr);
     state.setProperty ("selectedTrack", getSelectedTrack(), nullptr);
     state.setProperty ("loopEnabled", isLoopEnabled(), nullptr);
     state.setProperty ("hostSyncEnabled", isHostSyncEnabled(), nullptr);
@@ -617,6 +824,10 @@ void NeostepX1AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         state.setProperty (prefix + "length", getTrackLength (t), nullptr);
         state.setProperty (prefix + "pitchMode", isTrackPitchMode (t), nullptr);
         state.setProperty (prefix + "midiChannel", getTrackMidiChannel (t), nullptr);
+        state.setProperty (prefix + "mute", isTrackMute (t), nullptr);
+        state.setProperty (prefix + "solo", isTrackSolo (t), nullptr);
+        state.setProperty (prefix + "grooveMode", grooveModeToName (getTrackGrooveMode (t)), nullptr);
+        state.setProperty (prefix + "grooveAmount", getTrackGrooveAmount (t), nullptr);
         state.setProperty (prefix + "pitches", buildIntCsv (stepPitch[st]), nullptr);
         state.setProperty (prefix + "velocities", buildIntCsv (stepVelocity[st]), nullptr);
         state.setProperty (prefix + "gates", buildFloatCsv (stepGate[st]), nullptr);
@@ -667,6 +878,10 @@ void NeostepX1AudioProcessor::setStateInformation (const void* data, int sizeInB
             trackPitchMode[st].store (loadedPitch, std::memory_order_release);
 
             setTrackMidiChannel (t, static_cast<int> (state.getProperty (prefix + "midiChannel", 0)));
+            setTrackMute (t, static_cast<bool> (state.getProperty (prefix + "mute", false)));
+            setTrackSolo (t, static_cast<bool> (state.getProperty (prefix + "solo", false)));
+            setTrackGrooveMode (t, grooveModeFromString (state.getProperty (prefix + "grooveMode", "OFF").toString()));
+            setTrackGrooveAmount (t, static_cast<float> (state.getProperty (prefix + "grooveAmount", 0.0f)));
 
             const auto mask = state.getProperty (prefix + "steps", "").toString();
             for (int s = 0; s < numSteps; ++s)
@@ -844,6 +1059,123 @@ int NeostepX1AudioProcessor::getTrackMidiChannel (int trackIndex) const noexcept
     return trackMidiChannel[static_cast<size_t> (trackIndex)].load (std::memory_order_acquire);
 }
 
+void NeostepX1AudioProcessor::setTrackMute (int trackIndex, bool muted) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        trackMute[static_cast<size_t> (trackIndex)].store (muted, std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+void NeostepX1AudioProcessor::toggleTrackMute (int trackIndex) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        const auto st = static_cast<size_t> (trackIndex);
+        trackMute[st].store (! trackMute[st].load (std::memory_order_acquire), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+bool NeostepX1AudioProcessor::isTrackMute (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return false;
+
+    return trackMute[static_cast<size_t> (trackIndex)].load (std::memory_order_acquire);
+}
+
+void NeostepX1AudioProcessor::setTrackSolo (int trackIndex, bool soloed) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        trackSolo[static_cast<size_t> (trackIndex)].store (soloed, std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+void NeostepX1AudioProcessor::toggleTrackSolo (int trackIndex) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        const auto st = static_cast<size_t> (trackIndex);
+        trackSolo[st].store (! trackSolo[st].load (std::memory_order_acquire), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+bool NeostepX1AudioProcessor::isTrackSolo (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return false;
+
+    return trackSolo[static_cast<size_t> (trackIndex)].load (std::memory_order_acquire);
+}
+
+bool NeostepX1AudioProcessor::hasAnySoloTrack() const noexcept
+{
+    for (int t = 0; t < numTracks; ++t)
+    {
+        if (trackSolo[static_cast<size_t> (t)].load (std::memory_order_acquire))
+            return true;
+    }
+    return false;
+}
+
+bool NeostepX1AudioProcessor::isTrackAudible (int trackIndex) const noexcept
+{
+    return shouldTrackPlay (trackIndex);
+}
+
+void NeostepX1AudioProcessor::setTrackGrooveMode (int trackIndex, GrooveMode mode) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        trackGrooveMode[static_cast<size_t> (trackIndex)].store (mode, std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+void NeostepX1AudioProcessor::cycleTrackGrooveMode (int trackIndex, int delta) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        const auto st = static_cast<size_t> (trackIndex);
+        constexpr int modeCount = 5;
+        const int cur = static_cast<int> (trackGrooveMode[st].load (std::memory_order_acquire));
+        const int next = ((cur + delta) % modeCount + modeCount) % modeCount;
+        trackGrooveMode[st].store (static_cast<GrooveMode> (next), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+NeostepX1AudioProcessor::GrooveMode NeostepX1AudioProcessor::getTrackGrooveMode (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return GrooveMode::Off;
+
+    return trackGrooveMode[static_cast<size_t> (trackIndex)].load (std::memory_order_acquire);
+}
+
+void NeostepX1AudioProcessor::setTrackGrooveAmount (int trackIndex, float amount) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        trackGrooveAmount[static_cast<size_t> (trackIndex)]
+            .store (juce::jlimit (0.0f, 1.0f, amount), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+float NeostepX1AudioProcessor::getTrackGrooveAmount (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return 0.0f;
+
+    return trackGrooveAmount[static_cast<size_t> (trackIndex)].load (std::memory_order_relaxed);
+}
+
 void NeostepX1AudioProcessor::setRecordingInputChannel (int channel) noexcept
 {
     recordingInputChannel.store (juce::jlimit (0, 16, channel), std::memory_order_release);
@@ -1006,6 +1338,7 @@ void NeostepX1AudioProcessor::clearTrack (int trackIndex, bool resetParametersTo
         const auto ss = static_cast<size_t> (s);
         stepActive[t][ss].store (false, std::memory_order_relaxed);
         stepFiredInCycle[t][ss].store (false, std::memory_order_relaxed);
+        liveClearedStepInCycle[t][ss].store (false, std::memory_order_relaxed);
 
         if (resetParametersToDefaults)
         {
@@ -1019,7 +1352,13 @@ void NeostepX1AudioProcessor::clearTrack (int trackIndex, bool resetParametersTo
     }
 
     if (resetParametersToDefaults)
+    {
         trackMidiChannel[t].store (0, std::memory_order_release);
+        trackMute[t].store (false, std::memory_order_release);
+        trackSolo[t].store (false, std::memory_order_release);
+        trackGrooveMode[t].store (GrooveMode::Off, std::memory_order_release);
+        trackGrooveAmount[t].store (0.0f, std::memory_order_release);
+    }
 
     liveClearedTrackInCycle[t].store (false, std::memory_order_relaxed);
     if (trackIndex == getSelectedTrack())
