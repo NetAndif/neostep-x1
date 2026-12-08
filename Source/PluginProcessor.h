@@ -34,6 +34,25 @@ public:
         Drunk
     };
 
+    enum class LfoWaveform
+    {
+        Sine,
+        Triangle,
+        Saw,
+        Square,
+        Random
+    };
+
+    enum class LfoDestination
+    {
+        Off,
+        Pitch,
+        Velocity,
+        Gate,
+        Cc1,
+        Cc2
+    };
+
     NeostepX1AudioProcessor();
     ~NeostepX1AudioProcessor() override;
 
@@ -107,6 +126,47 @@ public:
 
     void setTrackGrooveAmount (int trackIndex, float amount) noexcept;
     float getTrackGrooveAmount (int trackIndex) const noexcept;
+
+    // Macro-Offsets / Skalierungen pro Track (nicht-destruktiv beim Abspielen)
+    void setTrackMacroPitchSemitones (int trackIndex, int semitones) noexcept;
+    int getTrackMacroPitchSemitones (int trackIndex) const noexcept;
+
+    void setTrackMacroVelocityDelta (int trackIndex, int delta) noexcept;
+    int getTrackMacroVelocityDelta (int trackIndex) const noexcept;
+
+    void setTrackMacroGateScale (int trackIndex, float scale) noexcept;
+    float getTrackMacroGateScale (int trackIndex) const noexcept;
+
+    // Track-bezogene Probability-Regler (0.0f .. 1.0f)
+    void setTrackProbTrig (int trackIndex, float prob) noexcept;
+    float getTrackProbTrig (int trackIndex) const noexcept;
+
+    void setTrackProbVel (int trackIndex, float prob) noexcept;
+    float getTrackProbVel (int trackIndex) const noexcept;
+
+    void setTrackProbGate (int trackIndex, float prob) noexcept;
+    float getTrackProbGate (int trackIndex) const noexcept;
+
+    void setTrackProbOct (int trackIndex, float prob) noexcept;
+    float getTrackProbOct (int trackIndex) const noexcept;
+
+    // LFO 1 & 2 pro Track (trackIndex 0..3, lfoIndex 0..1)
+    void setTrackLfoWaveform (int trackIndex, int lfoIndex, LfoWaveform waveform) noexcept;
+    void cycleTrackLfoWaveform (int trackIndex, int lfoIndex, int delta = 1) noexcept;
+    LfoWaveform getTrackLfoWaveform (int trackIndex, int lfoIndex) const noexcept;
+
+    void setTrackLfoRate (int trackIndex, int lfoIndex, float cyclesPerBar) noexcept;
+    float getTrackLfoRate (int trackIndex, int lfoIndex) const noexcept;
+
+    void setTrackLfoDepth (int trackIndex, int lfoIndex, float depth) noexcept;
+    float getTrackLfoDepth (int trackIndex, int lfoIndex) const noexcept;
+
+    void setTrackLfoDestination (int trackIndex, int lfoIndex, LfoDestination dest) noexcept;
+    void cycleTrackLfoDestination (int trackIndex, int lfoIndex, int delta = 1) noexcept;
+    LfoDestination getTrackLfoDestination (int trackIndex, int lfoIndex) const noexcept;
+
+    float getTrackLfoPhase (int trackIndex, int lfoIndex) const noexcept;
+    float getTrackLfoCurrentValue (int trackIndex, int lfoIndex) const noexcept;
 
     // 0 = ALL (alle Kanäle beim Recording annehmen), 1..16 = gezielt filtern
     void setRecordingInputChannel (int channel) noexcept;
@@ -191,6 +251,7 @@ private:
     void applyModeNoteDefaultsOnSwitch (int trackIndex, bool newPitchMode) noexcept;
     bool shouldTrackPlay (int trackIndex) const noexcept;
     int computeGrooveDelaySamples (int trackIndex, int stepIndex, double samplesPerStep) noexcept;
+    float evaluateLfoWaveform (int trackIndex, int lfoIndex, LfoWaveform wf, double phase) noexcept;
     void triggerNoteNow (juce::MidiBuffer& midiMessages,
                          int sampleOffset,
                          int midiChannel,
@@ -217,8 +278,27 @@ private:
     std::array<std::atomic<bool>, numTracks> trackSolo;
     std::array<std::atomic<GrooveMode>, numTracks> trackGrooveMode;
     std::array<std::atomic<float>, numTracks> trackGrooveAmount;
+    std::array<std::atomic<int>, numTracks> trackMacroPitchSemitones;
+    std::array<std::atomic<int>, numTracks> trackMacroVelocityDelta;
+    std::array<std::atomic<float>, numTracks> trackMacroGateScale;
     std::array<std::atomic<bool>, numTracks> liveClearedTrackInCycle;
     std::array<std::atomic<int>, numTracks> playheadStep;
+
+    std::array<std::atomic<float>, numTracks> trackProbTrig;
+    std::array<std::atomic<float>, numTracks> trackProbVel;
+    std::array<std::atomic<float>, numTracks> trackProbGate;
+    std::array<std::atomic<float>, numTracks> trackProbOct;
+
+    std::array<std::array<std::atomic<LfoWaveform>, 2>, numTracks> trackLfoWaveform;
+    std::array<std::array<std::atomic<float>, 2>, numTracks> trackLfoRate;
+    std::array<std::array<std::atomic<float>, 2>, numTracks> trackLfoDepth;
+    std::array<std::array<std::atomic<LfoDestination>, 2>, numTracks> trackLfoDestination;
+    std::array<std::array<std::atomic<float>, 2>, numTracks> trackLfoPhaseVisual;
+    std::array<std::array<std::atomic<float>, 2>, numTracks> trackLfoValueVisual;
+
+    std::array<std::array<double, 2>, numTracks> trackLfoPhase {};
+    std::array<std::array<float, 2>, numTracks> trackLfoHoldValue {};
+    std::array<std::array<int, 2>, numTracks> trackLfoLastHoldBucket {};
 
     std::array<PendingNoteOff, 32> pendingNoteOffs {};
     std::array<PendingGrooveNote, 32> pendingGrooveNotes {};

@@ -9,7 +9,10 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
       audioProcessor (p),
       stepGridOverlay (layout, lookAndFeel),
       transportOverlay (audioProcessor, layout, lookAndFeel),
-      parameterLanesOverlay (audioProcessor, layout, lookAndFeel)
+      parameterLanesOverlay (audioProcessor, layout, lookAndFeel),
+      macroKnobsOverlay (audioProcessor, layout, lookAndFeel),
+      probabilityKnobsOverlay (audioProcessor, layout, lookAndFeel),
+      lfosOverlay (audioProcessor, layout, lookAndFeel)
 {
     setLookAndFeel (&lookAndFeel);
 
@@ -23,6 +26,9 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
 
     addAndMakeVisible (stepGridOverlay);
     addAndMakeVisible (parameterLanesOverlay);
+    addAndMakeVisible (macroKnobsOverlay);
+    addAndMakeVisible (probabilityKnobsOverlay);
+    addAndMakeVisible (lfosOverlay);
     addAndMakeVisible (transportOverlay);
 
     stepGridOverlay.setSelectedTrack (audioProcessor.getSelectedTrack());
@@ -91,7 +97,7 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
     setResizable (true, true);
     setResizeLimits (688, 384, baseWidth * 2, baseHeight * 2);
     getConstrainer()->setFixedAspectRatio (static_cast<double> (baseWidth) / static_cast<double> (baseHeight));
-    setSize (1376, 768); // 50 % von 2752 x 1536 als handlicher Startwert
+    setSize (1376, 768);
 
     startTimerHz (30);
 }
@@ -118,6 +124,9 @@ void NeostepX1AudioProcessorEditor::resized()
     const auto bounds = getLocalBounds();
     stepGridOverlay.setBounds (bounds);
     parameterLanesOverlay.setBounds (bounds);
+    macroKnobsOverlay.setBounds (bounds);
+    probabilityKnobsOverlay.setBounds (bounds);
+    lfosOverlay.setBounds (bounds);
     transportOverlay.setBounds (bounds);
 }
 
@@ -168,4 +177,7 @@ void NeostepX1AudioProcessorEditor::timerCallback()
     transportOverlay.setBlinkOn (blinkPhase);
     transportOverlay.refreshFromProcessor();
     parameterLanesOverlay.refreshFromProcessor();
+    macroKnobsOverlay.refreshFromProcessor();
+    probabilityKnobsOverlay.refreshFromProcessor();
+    lfosOverlay.refreshFromProcessor();
 }

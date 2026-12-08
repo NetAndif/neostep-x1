@@ -7,6 +7,9 @@
 #include "UI/StepGridOverlay.h"
 #include "UI/TransportOverlay.h"
 #include "UI/ParameterLanesOverlay.h"
+#include "UI/MacroKnobsOverlay.h"
+#include "UI/ProbabilityKnobsOverlay.h"
+#include "UI/LfosOverlay.h"
 
 class NeostepX1AudioProcessorEditor : public juce::AudioProcessorEditor,
                                       private juce::Timer
@@ -27,6 +30,9 @@ private:
     StepGridOverlay stepGridOverlay;
     TransportOverlay transportOverlay;
     ParameterLanesOverlay parameterLanesOverlay;
+    MacroKnobsOverlay macroKnobsOverlay;
+    ProbabilityKnobsOverlay probabilityKnobsOverlay;
+    LfosOverlay lfosOverlay;
     juce::Image backgroundImage;
 
     uint64_t lastSyncedRevision = 0;

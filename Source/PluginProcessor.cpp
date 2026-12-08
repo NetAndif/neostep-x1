@@ -45,7 +45,54 @@ namespace
         return NeostepX1AudioProcessor::GrooveMode::Off;
     }
 
-    // Reproduzierbarer Hash für HUMAN/DRUNK-Nuancen ohne Audio-Thread-Allokation
+    const char* lfoWaveformToName (NeostepX1AudioProcessor::LfoWaveform wf) noexcept
+    {
+        switch (wf)
+        {
+            case NeostepX1AudioProcessor::LfoWaveform::Sine:     return "SIN";
+            case NeostepX1AudioProcessor::LfoWaveform::Triangle: return "TRI";
+            case NeostepX1AudioProcessor::LfoWaveform::Saw:      return "SAW";
+            case NeostepX1AudioProcessor::LfoWaveform::Square:   return "SQR";
+            case NeostepX1AudioProcessor::LfoWaveform::Random:   return "RND";
+        }
+        return "SIN";
+    }
+
+    NeostepX1AudioProcessor::LfoWaveform lfoWaveformFromString (const juce::String& raw) noexcept
+    {
+        const juce::String s = raw.trim().toUpperCase();
+        if (s == "TRI") return NeostepX1AudioProcessor::LfoWaveform::Triangle;
+        if (s == "SAW") return NeostepX1AudioProcessor::LfoWaveform::Saw;
+        if (s == "SQR") return NeostepX1AudioProcessor::LfoWaveform::Square;
+        if (s == "RND") return NeostepX1AudioProcessor::LfoWaveform::Random;
+        return NeostepX1AudioProcessor::LfoWaveform::Sine;
+    }
+
+    const char* lfoDestinationToName (NeostepX1AudioProcessor::LfoDestination d) noexcept
+    {
+        switch (d)
+        {
+            case NeostepX1AudioProcessor::LfoDestination::Off:      return "OFF";
+            case NeostepX1AudioProcessor::LfoDestination::Pitch:    return "PITCH";
+            case NeostepX1AudioProcessor::LfoDestination::Velocity: return "VEL";
+            case NeostepX1AudioProcessor::LfoDestination::Gate:     return "GATE";
+            case NeostepX1AudioProcessor::LfoDestination::Cc1:      return "CC1";
+            case NeostepX1AudioProcessor::LfoDestination::Cc2:      return "CC2";
+        }
+        return "OFF";
+    }
+
+    NeostepX1AudioProcessor::LfoDestination lfoDestinationFromString (const juce::String& raw) noexcept
+    {
+        const juce::String s = raw.trim().toUpperCase();
+        if (s == "PITCH") return NeostepX1AudioProcessor::LfoDestination::Pitch;
+        if (s == "VEL")   return NeostepX1AudioProcessor::LfoDestination::Velocity;
+        if (s == "GATE")  return NeostepX1AudioProcessor::LfoDestination::Gate;
+        if (s == "CC1")   return NeostepX1AudioProcessor::LfoDestination::Cc1;
+        if (s == "CC2")   return NeostepX1AudioProcessor::LfoDestination::Cc2;
+        return NeostepX1AudioProcessor::LfoDestination::Off;
+    }
+
     double deterministicStepNoise (int64_t stepTick, int trackIdx, int stepIdx) noexcept
     {
         uint64_t x = static_cast<uint64_t> (stepTick + 1) * 0x9e3779b97f4a7c15ULL;
@@ -55,7 +102,7 @@ namespace
         x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
         x = x ^ (x >> 31);
         const double u = static_cast<double> (x & 0x001fffffffffffffULL) / static_cast<double> (0x0020000000000000ULL);
-        return (u * 2.0) - 1.0; // -1.0 .. +1.0
+        return (u * 2.0) - 1.0;
     }
 }
 
@@ -120,7 +167,7 @@ NeostepX1AudioProcessor::NeostepX1AudioProcessor()
         pm.store (false, std::memory_order_relaxed);
 
     for (auto& ch : trackMidiChannel)
-        ch.store (0, std::memory_order_relaxed); // 0 = DEF
+        ch.store (0, std::memory_order_relaxed);
 
     for (auto& m : trackMute)
         m.store (false, std::memory_order_relaxed);
@@ -134,8 +181,47 @@ NeostepX1AudioProcessor::NeostepX1AudioProcessor()
     for (auto& ga : trackGrooveAmount)
         ga.store (0.0f, std::memory_order_relaxed);
 
+    for (auto& mp : trackMacroPitchSemitones)
+        mp.store (0, std::memory_order_relaxed);
+
+    for (auto& mv : trackMacroVelocityDelta)
+        mv.store (0, std::memory_order_relaxed);
+
+    for (auto& mg : trackMacroGateScale)
+        mg.store (1.0f, std::memory_order_relaxed);
+
+    for (auto& pt : trackProbTrig)
+        pt.store (1.0f, std::memory_order_relaxed);
+
+    for (auto& pv : trackProbVel)
+        pv.store (0.0f, std::memory_order_relaxed);
+
+    for (auto& pg : trackProbGate)
+        pg.store (0.0f, std::memory_order_relaxed);
+
+    for (auto& po : trackProbOct)
+        po.store (0.0f, std::memory_order_relaxed);
+
     for (auto& c : liveClearedTrackInCycle)
         c.store (false, std::memory_order_relaxed);
+
+    for (int t = 0; t < numTracks; ++t)
+    {
+        const auto st = static_cast<size_t> (t);
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto idx = static_cast<size_t> (i);
+            trackLfoWaveform[st][idx].store (LfoWaveform::Sine, std::memory_order_relaxed);
+            trackLfoRate[st][idx].store (1.0f, std::memory_order_relaxed);
+            trackLfoDepth[st][idx].store (0.0f, std::memory_order_relaxed);
+            trackLfoDestination[st][idx].store (LfoDestination::Off, std::memory_order_relaxed);
+            trackLfoPhaseVisual[st][idx].store (0.0f, std::memory_order_relaxed);
+            trackLfoValueVisual[st][idx].store (0.0f, std::memory_order_relaxed);
+            trackLfoPhase[st][idx] = 0.0;
+            trackLfoHoldValue[st][idx] = 0.0f;
+            trackLfoLastHoldBucket[st][idx] = -1;
+        }
+    }
 }
 
 NeostepX1AudioProcessor::~NeostepX1AudioProcessor() = default;
@@ -237,6 +323,20 @@ void NeostepX1AudioProcessor::prepareToPlay (double sampleRate, int)
     lastHostPpq = 0.0;
     lastHostTimeSec = 0.0;
     lastHostTimeSamples = 0;
+
+    for (int t = 0; t < numTracks; ++t)
+    {
+        const auto st = static_cast<size_t> (t);
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto idx = static_cast<size_t> (i);
+            trackLfoPhase[st][idx] = 0.0;
+            trackLfoHoldValue[st][idx] = 0.0f;
+            trackLfoLastHoldBucket[st][idx] = -1;
+            trackLfoPhaseVisual[st][idx].store (0.0f, std::memory_order_relaxed);
+            trackLfoValueVisual[st][idx].store (0.0f, std::memory_order_relaxed);
+        }
+    }
 
     for (auto& c : liveClearedTrackInCycle)
         c.store (false, std::memory_order_relaxed);
@@ -403,7 +503,6 @@ int NeostepX1AudioProcessor::computeGrooveDelaySamples (int trackIndex,
 
         case GrooveMode::Drunk:
         {
-            // Träges, laid-back Ansetzen mit Zieltreue: leichte Nachlauf-Verzögerung ohne in den nächsten Step zu kippen
             const double n = deterministicStepNoise (masterStepCounter, trackIndex, stepIndex);
             const double baseLag = (isOffBeat ? 0.34 : 0.16) * static_cast<double> (amt);
             const double sluggishWobble = ((n + 1.0) * 0.5) * 0.14 * static_cast<double> (amt);
@@ -414,6 +513,42 @@ int NeostepX1AudioProcessor::computeGrooveDelaySamples (int trackIndex,
 
     const int delay = static_cast<int> (std::round (samplesPerStep * ratio));
     return juce::jlimit (0, juce::jmax (0, static_cast<int> (samplesPerStep) - 2), delay);
+}
+
+float NeostepX1AudioProcessor::evaluateLfoWaveform (int trackIndex, int lfoIndex, LfoWaveform wf, double phase) noexcept
+{
+    const double p = phase - std::floor (phase);
+    const auto st = static_cast<size_t> (juce::jlimit (0, numTracks - 1, trackIndex));
+    const auto idx = static_cast<size_t> (juce::jlimit (0, 1, lfoIndex));
+
+    switch (wf)
+    {
+        case LfoWaveform::Sine:
+            return static_cast<float> (std::sin (p * juce::MathConstants<double>::twoPi));
+
+        case LfoWaveform::Triangle:
+            return static_cast<float> (p < 0.5 ? (p * 4.0 - 1.0) : (3.0 - p * 4.0));
+
+        case LfoWaveform::Saw:
+            return static_cast<float> (p * 2.0 - 1.0);
+
+        case LfoWaveform::Square:
+            return (p < 0.5) ? 1.0f : -1.0f;
+
+        case LfoWaveform::Random:
+        {
+            const float rateVal = juce::jmax (0.125f, trackLfoRate[st][idx].load (std::memory_order_relaxed));
+            const int bucket = static_cast<int> (std::floor (phase * static_cast<double> (rateVal * 4.0f)));
+            if (bucket != trackLfoLastHoldBucket[st][idx])
+            {
+                trackLfoLastHoldBucket[st][idx] = bucket;
+                trackLfoHoldValue[st][idx] = stepRandom.nextFloat() * 2.0f - 1.0f;
+            }
+            return trackLfoHoldValue[st][idx];
+        }
+    }
+
+    return 0.0f;
 }
 
 void NeostepX1AudioProcessor::resetSequenceToStart (int initialPlayheadValue) noexcept
@@ -431,6 +566,20 @@ void NeostepX1AudioProcessor::resetSequenceToStart (int initialPlayheadValue) no
 
     for (auto& c : liveClearedTrackInCycle)
         c.store (false, std::memory_order_relaxed);
+
+    for (int t = 0; t < numTracks; ++t)
+    {
+        const auto st = static_cast<size_t> (t);
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto idx = static_cast<size_t> (i);
+            trackLfoPhase[st][idx] = 0.0;
+            trackLfoHoldValue[st][idx] = 0.0f;
+            trackLfoLastHoldBucket[st][idx] = -1;
+            trackLfoPhaseVisual[st][idx].store (0.0f, std::memory_order_relaxed);
+            trackLfoValueVisual[st][idx].store (0.0f, std::memory_order_relaxed);
+        }
+    }
 
     clearPendingGrooveNotes();
     stepRecordCursor.store (0, std::memory_order_relaxed);
@@ -666,10 +815,24 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     const double samplesPerBeat = (currentSampleRate * 60.0) / juce::jmax (20.0, effectiveBpm);
     const double samplesPerStep = juce::jmax (1.0, samplesPerBeat * 0.25);
+    const double samplesPerBar  = juce::jmax (1.0, samplesPerBeat * 4.0);
     const bool isLoop = loopEnabled.load (std::memory_order_acquire);
 
     for (int sample = 0; sample < numSamples; ++sample)
     {
+        for (int t = 0; t < numTracks; ++t)
+        {
+            const auto st = static_cast<size_t> (t);
+            for (int i = 0; i < 2; ++i)
+            {
+                const auto idx = static_cast<size_t> (i);
+                const double r = static_cast<double> (juce::jlimit (0.125f, 8.0f, trackLfoRate[st][idx].load (std::memory_order_relaxed)));
+                trackLfoPhase[st][idx] += r / samplesPerBar;
+                if (trackLfoPhase[st][idx] >= 1024.0)
+                    trackLfoPhase[st][idx] -= 1024.0;
+            }
+        }
+
         for (auto& g : pendingGrooveNotes)
         {
             if (! g.active)
@@ -733,16 +896,73 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                     if (! shouldTrackPlay (t))
                         continue;
 
-                    const float prob = juce::jlimit (0.0f, 1.0f, stepProb[st][ss].load (std::memory_order_relaxed));
+                    const float stepP     = juce::jlimit (0.0f, 1.0f, stepProb[st][ss].load (std::memory_order_relaxed));
+                    const float trigScale = juce::jlimit (0.0f, 1.0f, trackProbTrig[st].load (std::memory_order_relaxed));
+                    const float prob      = stepP * trigScale;
                     if (prob <= 0.0f || (prob < 1.0f && stepRandom.nextFloat() >= prob))
                         continue;
 
-                    const bool isPitch = trackPitchMode[st].load (std::memory_order_acquire);
-                    const int noteNumber = juce::jlimit (0, 127, stepPitch[st][ss].load (std::memory_order_relaxed));
-                    const int velocity = juce::jlimit (1, 127, stepVelocity[st][ss].load (std::memory_order_relaxed));
-                    const float gateRatio = juce::jlimit (0.05f, 1.0f, stepGate[st][ss].load (std::memory_order_relaxed));
-                    const int gateSamples = juce::jmax (1, static_cast<int> (std::round (samplesPerStep * gateRatio)));
+                    const bool isPitch    = trackPitchMode[st].load (std::memory_order_acquire);
                     const int midiChannel = resolveTrackOutputChannel (t, isPitch);
+
+                    const int basePitch  = stepPitch[st][ss].load (std::memory_order_relaxed);
+                    const int macroPitch = trackMacroPitchSemitones[st].load (std::memory_order_relaxed);
+                    const float octProb  = juce::jlimit (0.0f, 1.0f, trackProbOct[st].load (std::memory_order_relaxed));
+                    const int octShift   = (octProb > 0.0f && stepRandom.nextFloat() < octProb) ? 12 : 0;
+
+                    const int baseVel    = stepVelocity[st][ss].load (std::memory_order_relaxed);
+                    const int macroVel   = trackMacroVelocityDelta[st].load (std::memory_order_relaxed);
+                    const float velProb  = juce::jlimit (0.0f, 1.0f, trackProbVel[st].load (std::memory_order_relaxed));
+                    int velMod = 0;
+                    if (velProb > 0.0f && stepRandom.nextFloat() < velProb)
+                    {
+                        const float span = 24.0f * velProb;
+                        velMod = static_cast<int> (std::round ((stepRandom.nextFloat() * 2.0f - 1.0f) * span));
+                    }
+
+                    const float baseGate  = stepGate[st][ss].load (std::memory_order_relaxed);
+                    const float macroGate = trackMacroGateScale[st].load (std::memory_order_relaxed);
+                    const float gateProb  = juce::jlimit (0.0f, 1.0f, trackProbGate[st].load (std::memory_order_relaxed));
+                    float gateMod = 1.0f;
+                    if (gateProb > 0.0f && stepRandom.nextFloat() < gateProb)
+                    {
+                        const float deltaGate = (stepRandom.nextFloat() * 2.0f - 1.0f) * 0.45f * gateProb;
+                        gateMod = juce::jlimit (0.25f, 1.85f, 1.0f + deltaGate);
+                    }
+
+                    int lfoPitchMod = 0;
+                    int lfoVelMod   = 0;
+                    float lfoGateMul = 1.0f;
+
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        const auto idx = static_cast<size_t> (i);
+                        const auto dest = trackLfoDestination[st][idx].load (std::memory_order_acquire);
+                        const float depth = juce::jlimit (0.0f, 1.0f, trackLfoDepth[st][idx].load (std::memory_order_relaxed));
+                        if (dest == LfoDestination::Off || depth <= 0.0001f)
+                            continue;
+
+                        const float val = evaluateLfoWaveform (t, i, trackLfoWaveform[st][idx].load (std::memory_order_acquire), trackLfoPhase[st][idx]);
+
+                        if (dest == LfoDestination::Pitch)
+                            lfoPitchMod += static_cast<int> (std::round (val * depth * 12.0f));
+                        else if (dest == LfoDestination::Velocity)
+                            lfoVelMod += static_cast<int> (std::round (val * depth * 48.0f));
+                        else if (dest == LfoDestination::Gate)
+                            lfoGateMul *= juce::jlimit (0.25f, 2.0f, 1.0f + val * depth * 0.6f);
+                        else if (dest == LfoDestination::Cc1 || dest == LfoDestination::Cc2)
+                        {
+                            const int ccNum = (dest == LfoDestination::Cc1) ? 1 : 74;
+                            const float norm01 = juce::jlimit (0.0f, 1.0f, 0.5f + 0.5f * val * depth);
+                            const int ccVal = juce::jlimit (0, 127, static_cast<int> (std::round (norm01 * 127.0f)));
+                            midiMessages.addEvent (juce::MidiMessage::controllerEvent (midiChannel, ccNum, ccVal), sample);
+                        }
+                    }
+
+                    const int noteNumber = juce::jlimit (0, 127, basePitch + macroPitch + octShift + lfoPitchMod);
+                    const int velocity   = juce::jlimit (1, 127, baseVel + macroVel + velMod + lfoVelMod);
+                    const float gateRatio = juce::jlimit (0.05f, 1.0f, baseGate * macroGate * gateMod);
+                    const int gateSamples = juce::jmax (1, static_cast<int> (std::round (samplesPerStep * gateRatio * lfoGateMul)));
                     const int delaySamples = computeGrooveDelaySamples (t, nextStep, samplesPerStep);
 
                     if (delaySamples <= 0)
@@ -783,6 +1003,20 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             stepProgressSamples += samplesPerStep;
         }
 
+        for (int t = 0; t < numTracks; ++t)
+        {
+            const auto st = static_cast<size_t> (t);
+            for (int i = 0; i < 2; ++i)
+            {
+                const auto idx = static_cast<size_t> (i);
+                const auto wf = trackLfoWaveform[st][idx].load (std::memory_order_acquire);
+                const float val = evaluateLfoWaveform (t, i, wf, trackLfoPhase[st][idx]);
+                const double wrappedPhase = trackLfoPhase[st][idx] - std::floor (trackLfoPhase[st][idx]);
+                trackLfoPhaseVisual[st][idx].store (static_cast<float> (wrappedPhase), std::memory_order_relaxed);
+                trackLfoValueVisual[st][idx].store (val, std::memory_order_relaxed);
+            }
+        }
+
         stepProgressSamples -= 1.0;
     }
 }
@@ -800,7 +1034,7 @@ juce::AudioProcessorEditor* NeostepX1AudioProcessor::createEditor()
 void NeostepX1AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::ValueTree state ("NeostepX1State");
-    state.setProperty ("version", 6, nullptr);
+    state.setProperty ("version", 8, nullptr);
     state.setProperty ("selectedTrack", getSelectedTrack(), nullptr);
     state.setProperty ("loopEnabled", isLoopEnabled(), nullptr);
     state.setProperty ("hostSyncEnabled", isHostSyncEnabled(), nullptr);
@@ -828,6 +1062,23 @@ void NeostepX1AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
         state.setProperty (prefix + "solo", isTrackSolo (t), nullptr);
         state.setProperty (prefix + "grooveMode", grooveModeToName (getTrackGrooveMode (t)), nullptr);
         state.setProperty (prefix + "grooveAmount", getTrackGrooveAmount (t), nullptr);
+        state.setProperty (prefix + "macroPitch", getTrackMacroPitchSemitones (t), nullptr);
+        state.setProperty (prefix + "macroVel", getTrackMacroVelocityDelta (t), nullptr);
+        state.setProperty (prefix + "macroGate", getTrackMacroGateScale (t), nullptr);
+        state.setProperty (prefix + "probTrig", getTrackProbTrig (t), nullptr);
+        state.setProperty (prefix + "probVel",  getTrackProbVel (t),  nullptr);
+        state.setProperty (prefix + "probGate", getTrackProbGate (t), nullptr);
+        state.setProperty (prefix + "probOct",  getTrackProbOct (t),  nullptr);
+
+        for (int i = 0; i < 2; ++i)
+        {
+            const juce::String lfoPfx = prefix + "lfo" + juce::String (i + 1) + "_";
+            state.setProperty (lfoPfx + "wave",  lfoWaveformToName (getTrackLfoWaveform (t, i)), nullptr);
+            state.setProperty (lfoPfx + "rate",  getTrackLfoRate (t, i), nullptr);
+            state.setProperty (lfoPfx + "depth", getTrackLfoDepth (t, i), nullptr);
+            state.setProperty (lfoPfx + "dest",  lfoDestinationToName (getTrackLfoDestination (t, i)), nullptr);
+        }
+
         state.setProperty (prefix + "pitches", buildIntCsv (stepPitch[st]), nullptr);
         state.setProperty (prefix + "velocities", buildIntCsv (stepVelocity[st]), nullptr);
         state.setProperty (prefix + "gates", buildFloatCsv (stepGate[st]), nullptr);
@@ -862,6 +1113,12 @@ void NeostepX1AudioProcessor::setStateInformation (const void* data, int sizeInB
         setDefaultPitchOutputChannel (static_cast<int> (state.getProperty ("defaultPitchOutputChannel", 1)));
         setDefaultDrumOutputChannel (static_cast<int> (state.getProperty ("defaultDrumOutputChannel", 10)));
 
+        // Legacy-Fallback aus v7 (falls global gespeichert)
+        const float legacyProbTrig = static_cast<float> (state.getProperty ("probTrig", 1.0f));
+        const float legacyProbVel  = static_cast<float> (state.getProperty ("probVel",  0.0f));
+        const float legacyProbGate = static_cast<float> (state.getProperty ("probGate", 0.0f));
+        const float legacyProbOct  = static_cast<float> (state.getProperty ("probOct",  0.0f));
+
         const double loadedBpm = juce::jlimit (20.0, 300.0, static_cast<double> (state.getProperty ("internalBpm", 120.0)));
         internalBpm.store (loadedBpm, std::memory_order_release);
         displayBpm.store (loadedBpm, std::memory_order_release);
@@ -882,6 +1139,29 @@ void NeostepX1AudioProcessor::setStateInformation (const void* data, int sizeInB
             setTrackSolo (t, static_cast<bool> (state.getProperty (prefix + "solo", false)));
             setTrackGrooveMode (t, grooveModeFromString (state.getProperty (prefix + "grooveMode", "OFF").toString()));
             setTrackGrooveAmount (t, static_cast<float> (state.getProperty (prefix + "grooveAmount", 0.0f)));
+            setTrackMacroPitchSemitones (t, static_cast<int> (state.getProperty (prefix + "macroPitch", 0)));
+            setTrackMacroVelocityDelta (t, static_cast<int> (state.getProperty (prefix + "macroVel", 0)));
+            setTrackMacroGateScale (t, static_cast<float> (state.getProperty (prefix + "macroGate", 1.0f)));
+
+            setTrackProbTrig (t, static_cast<float> (state.getProperty (prefix + "probTrig", legacyProbTrig)));
+            setTrackProbVel  (t, static_cast<float> (state.getProperty (prefix + "probVel",  legacyProbVel)));
+            setTrackProbGate (t, static_cast<float> (state.getProperty (prefix + "probGate", legacyProbGate)));
+            setTrackProbOct  (t, static_cast<float> (state.getProperty (prefix + "probOct",  legacyProbOct)));
+
+            for (int i = 0; i < 2; ++i)
+            {
+                const juce::String legacyPfx = "lfo" + juce::String (i + 1) + "_";
+                const juce::String lfoPfx    = prefix + legacyPfx;
+
+                setTrackLfoWaveform (t, i, lfoWaveformFromString (state.getProperty (lfoPfx + "wave",
+                                                                                     state.getProperty (legacyPfx + "wave", "SIN")).toString()));
+                setTrackLfoRate (t, i, static_cast<float> (state.getProperty (lfoPfx + "rate",
+                                                                              state.getProperty (legacyPfx + "rate", 1.0f))));
+                setTrackLfoDepth (t, i, static_cast<float> (state.getProperty (lfoPfx + "depth",
+                                                                               state.getProperty (legacyPfx + "depth", 0.0f))));
+                setTrackLfoDestination (t, i, lfoDestinationFromString (state.getProperty (lfoPfx + "dest",
+                                                                                           state.getProperty (legacyPfx + "dest", "OFF")).toString()));
+            }
 
             const auto mask = state.getProperty (prefix + "steps", "").toString();
             for (int s = 0; s < numSteps; ++s)
@@ -1176,6 +1456,248 @@ float NeostepX1AudioProcessor::getTrackGrooveAmount (int trackIndex) const noexc
     return trackGrooveAmount[static_cast<size_t> (trackIndex)].load (std::memory_order_relaxed);
 }
 
+void NeostepX1AudioProcessor::setTrackMacroPitchSemitones (int trackIndex, int semitones) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        trackMacroPitchSemitones[static_cast<size_t> (trackIndex)]
+            .store (juce::jlimit (-24, 24, semitones), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+int NeostepX1AudioProcessor::getTrackMacroPitchSemitones (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return 0;
+
+    return trackMacroPitchSemitones[static_cast<size_t> (trackIndex)].load (std::memory_order_relaxed);
+}
+
+void NeostepX1AudioProcessor::setTrackMacroVelocityDelta (int trackIndex, int delta) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        trackMacroVelocityDelta[static_cast<size_t> (trackIndex)]
+            .store (juce::jlimit (-64, 64, delta), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+int NeostepX1AudioProcessor::getTrackMacroVelocityDelta (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return 0;
+
+    return trackMacroVelocityDelta[static_cast<size_t> (trackIndex)].load (std::memory_order_relaxed);
+}
+
+void NeostepX1AudioProcessor::setTrackMacroGateScale (int trackIndex, float scale) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        trackMacroGateScale[static_cast<size_t> (trackIndex)]
+            .store (juce::jlimit (0.25f, 2.0f, scale), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+float NeostepX1AudioProcessor::getTrackMacroGateScale (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return 1.0f;
+
+    return trackMacroGateScale[static_cast<size_t> (trackIndex)].load (std::memory_order_relaxed);
+}
+
+void NeostepX1AudioProcessor::setTrackProbTrig (int trackIndex, float prob) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        trackProbTrig[static_cast<size_t> (trackIndex)]
+            .store (juce::jlimit (0.0f, 1.0f, prob), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+float NeostepX1AudioProcessor::getTrackProbTrig (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return 1.0f;
+
+    return trackProbTrig[static_cast<size_t> (trackIndex)].load (std::memory_order_relaxed);
+}
+
+void NeostepX1AudioProcessor::setTrackProbVel (int trackIndex, float prob) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        trackProbVel[static_cast<size_t> (trackIndex)]
+            .store (juce::jlimit (0.0f, 1.0f, prob), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+float NeostepX1AudioProcessor::getTrackProbVel (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return 0.0f;
+
+    return trackProbVel[static_cast<size_t> (trackIndex)].load (std::memory_order_relaxed);
+}
+
+void NeostepX1AudioProcessor::setTrackProbGate (int trackIndex, float prob) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        trackProbGate[static_cast<size_t> (trackIndex)]
+            .store (juce::jlimit (0.0f, 1.0f, prob), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+float NeostepX1AudioProcessor::getTrackProbGate (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return 0.0f;
+
+    return trackProbGate[static_cast<size_t> (trackIndex)].load (std::memory_order_relaxed);
+}
+
+void NeostepX1AudioProcessor::setTrackProbOct (int trackIndex, float prob) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks)
+    {
+        trackProbOct[static_cast<size_t> (trackIndex)]
+            .store (juce::jlimit (0.0f, 1.0f, prob), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+float NeostepX1AudioProcessor::getTrackProbOct (int trackIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks)
+        return 0.0f;
+
+    return trackProbOct[static_cast<size_t> (trackIndex)].load (std::memory_order_relaxed);
+}
+
+void NeostepX1AudioProcessor::setTrackLfoWaveform (int trackIndex, int lfoIndex, LfoWaveform waveform) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks && lfoIndex >= 0 && lfoIndex < 2)
+    {
+        trackLfoWaveform[static_cast<size_t> (trackIndex)][static_cast<size_t> (lfoIndex)]
+            .store (waveform, std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+void NeostepX1AudioProcessor::cycleTrackLfoWaveform (int trackIndex, int lfoIndex, int delta) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks && lfoIndex >= 0 && lfoIndex < 2)
+    {
+        const auto st = static_cast<size_t> (trackIndex);
+        const auto idx = static_cast<size_t> (lfoIndex);
+        constexpr int count = 5;
+        const int cur = static_cast<int> (trackLfoWaveform[st][idx].load (std::memory_order_acquire));
+        const int next = ((cur + delta) % count + count) % count;
+        trackLfoWaveform[st][idx].store (static_cast<LfoWaveform> (next), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+NeostepX1AudioProcessor::LfoWaveform NeostepX1AudioProcessor::getTrackLfoWaveform (int trackIndex, int lfoIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks || lfoIndex < 0 || lfoIndex >= 2)
+        return LfoWaveform::Sine;
+
+    return trackLfoWaveform[static_cast<size_t> (trackIndex)][static_cast<size_t> (lfoIndex)].load (std::memory_order_acquire);
+}
+
+void NeostepX1AudioProcessor::setTrackLfoRate (int trackIndex, int lfoIndex, float cyclesPerBar) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks && lfoIndex >= 0 && lfoIndex < 2)
+    {
+        trackLfoRate[static_cast<size_t> (trackIndex)][static_cast<size_t> (lfoIndex)]
+            .store (juce::jlimit (0.125f, 8.0f, cyclesPerBar), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+float NeostepX1AudioProcessor::getTrackLfoRate (int trackIndex, int lfoIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks || lfoIndex < 0 || lfoIndex >= 2)
+        return 1.0f;
+
+    return trackLfoRate[static_cast<size_t> (trackIndex)][static_cast<size_t> (lfoIndex)].load (std::memory_order_relaxed);
+}
+
+void NeostepX1AudioProcessor::setTrackLfoDepth (int trackIndex, int lfoIndex, float depth) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks && lfoIndex >= 0 && lfoIndex < 2)
+    {
+        trackLfoDepth[static_cast<size_t> (trackIndex)][static_cast<size_t> (lfoIndex)]
+            .store (juce::jlimit (0.0f, 1.0f, depth), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+float NeostepX1AudioProcessor::getTrackLfoDepth (int trackIndex, int lfoIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks || lfoIndex < 0 || lfoIndex >= 2)
+        return 0.0f;
+
+    return trackLfoDepth[static_cast<size_t> (trackIndex)][static_cast<size_t> (lfoIndex)].load (std::memory_order_relaxed);
+}
+
+void NeostepX1AudioProcessor::setTrackLfoDestination (int trackIndex, int lfoIndex, LfoDestination dest) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks && lfoIndex >= 0 && lfoIndex < 2)
+    {
+        trackLfoDestination[static_cast<size_t> (trackIndex)][static_cast<size_t> (lfoIndex)]
+            .store (dest, std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+void NeostepX1AudioProcessor::cycleTrackLfoDestination (int trackIndex, int lfoIndex, int delta) noexcept
+{
+    if (trackIndex >= 0 && trackIndex < numTracks && lfoIndex >= 0 && lfoIndex < 2)
+    {
+        const auto st = static_cast<size_t> (trackIndex);
+        const auto idx = static_cast<size_t> (lfoIndex);
+        constexpr int count = 6;
+        const int cur = static_cast<int> (trackLfoDestination[st][idx].load (std::memory_order_acquire));
+        const int next = ((cur + delta) % count + count) % count;
+        trackLfoDestination[st][idx].store (static_cast<LfoDestination> (next), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+NeostepX1AudioProcessor::LfoDestination NeostepX1AudioProcessor::getTrackLfoDestination (int trackIndex, int lfoIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks || lfoIndex < 0 || lfoIndex >= 2)
+        return LfoDestination::Off;
+
+    return trackLfoDestination[static_cast<size_t> (trackIndex)][static_cast<size_t> (lfoIndex)].load (std::memory_order_acquire);
+}
+
+float NeostepX1AudioProcessor::getTrackLfoPhase (int trackIndex, int lfoIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks || lfoIndex < 0 || lfoIndex >= 2)
+        return 0.0f;
+
+    return trackLfoPhaseVisual[static_cast<size_t> (trackIndex)][static_cast<size_t> (lfoIndex)].load (std::memory_order_relaxed);
+}
+
+float NeostepX1AudioProcessor::getTrackLfoCurrentValue (int trackIndex, int lfoIndex) const noexcept
+{
+    if (trackIndex < 0 || trackIndex >= numTracks || lfoIndex < 0 || lfoIndex >= 2)
+        return 0.0f;
+
+    return trackLfoValueVisual[static_cast<size_t> (trackIndex)][static_cast<size_t> (lfoIndex)].load (std::memory_order_relaxed);
+}
+
 void NeostepX1AudioProcessor::setRecordingInputChannel (int channel) noexcept
 {
     recordingInputChannel.store (juce::jlimit (0, 16, channel), std::memory_order_release);
@@ -1358,6 +1880,22 @@ void NeostepX1AudioProcessor::clearTrack (int trackIndex, bool resetParametersTo
         trackSolo[t].store (false, std::memory_order_release);
         trackGrooveMode[t].store (GrooveMode::Off, std::memory_order_release);
         trackGrooveAmount[t].store (0.0f, std::memory_order_release);
+        trackMacroPitchSemitones[t].store (0, std::memory_order_release);
+        trackMacroVelocityDelta[t].store (0, std::memory_order_release);
+        trackMacroGateScale[t].store (1.0f, std::memory_order_release);
+        trackProbTrig[t].store (1.0f, std::memory_order_release);
+        trackProbVel[t].store (0.0f, std::memory_order_release);
+        trackProbGate[t].store (0.0f, std::memory_order_release);
+        trackProbOct[t].store (0.0f, std::memory_order_release);
+
+        for (int i = 0; i < 2; ++i)
+        {
+            const auto idx = static_cast<size_t> (i);
+            trackLfoWaveform[t][idx].store (LfoWaveform::Sine, std::memory_order_release);
+            trackLfoRate[t][idx].store (1.0f, std::memory_order_release);
+            trackLfoDepth[t][idx].store (0.0f, std::memory_order_release);
+            trackLfoDestination[t][idx].store (LfoDestination::Off, std::memory_order_release);
+        }
     }
 
     liveClearedTrackInCycle[t].store (false, std::memory_order_relaxed);
