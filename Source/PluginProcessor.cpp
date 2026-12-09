@@ -93,6 +93,88 @@ namespace
         return NeostepX1AudioProcessor::LfoDestination::Off;
     }
 
+    const char* encoderTargetToName (NeostepX1AudioProcessor::EncoderTarget t) noexcept
+    {
+        using ET = NeostepX1AudioProcessor::EncoderTarget;
+        switch (t)
+        {
+            case ET::Off:           return "OFF";
+            case ET::MacroPitch:    return "MACRO_PITCH";
+            case ET::MacroVelocity: return "MACRO_VEL";
+            case ET::MacroGate:     return "MACRO_GATE";
+            case ET::ProbTrig:      return "PROB_TRIG";
+            case ET::ProbVel:       return "PROB_VEL";
+            case ET::ProbGate:      return "PROB_GATE";
+            case ET::ProbOct:       return "PROB_OCT";
+            case ET::GrooveAmount:  return "GROOVE_AMT";
+            case ET::Lfo1Rate:      return "LFO1_RATE";
+            case ET::Lfo1Depth:     return "LFO1_DEPTH";
+            case ET::Lfo2Rate:      return "LFO2_RATE";
+            case ET::Lfo2Depth:     return "LFO2_DEPTH";
+        }
+        return "OFF";
+    }
+
+    NeostepX1AudioProcessor::EncoderTarget encoderTargetFromString (const juce::String& raw) noexcept
+    {
+        using ET = NeostepX1AudioProcessor::EncoderTarget;
+        const juce::String s = raw.trim().toUpperCase();
+        if (s == "MACRO_PITCH") return ET::MacroPitch;
+        if (s == "MACRO_VEL")   return ET::MacroVelocity;
+        if (s == "MACRO_GATE")  return ET::MacroGate;
+        if (s == "PROB_TRIG")   return ET::ProbTrig;
+        if (s == "PROB_VEL")    return ET::ProbVel;
+        if (s == "PROB_GATE")   return ET::ProbGate;
+        if (s == "PROB_OCT")    return ET::ProbOct;
+        if (s == "GROOVE_AMT")  return ET::GrooveAmount;
+        if (s == "LFO1_RATE")   return ET::Lfo1Rate;
+        if (s == "LFO1_DEPTH")  return ET::Lfo1Depth;
+        if (s == "LFO2_RATE")   return ET::Lfo2Rate;
+        if (s == "LFO2_DEPTH")  return ET::Lfo2Depth;
+        return ET::Off;
+    }
+
+    const char* midiThruModeToName (NeostepX1AudioProcessor::MidiThruMode m) noexcept
+    {
+        using MT = NeostepX1AudioProcessor::MidiThruMode;
+        switch (m)
+        {
+            case MT::Off: return "OFF";
+            case MT::Rec: return "REC";
+            case MT::On:  return "ON";
+        }
+        return "REC";
+    }
+
+    NeostepX1AudioProcessor::MidiThruMode midiThruModeFromString (const juce::String& raw) noexcept
+    {
+        using MT = NeostepX1AudioProcessor::MidiThruMode;
+        const juce::String s = raw.trim().toUpperCase();
+        if (s == "OFF") return MT::Off;
+        if (s == "ON")  return MT::On;
+        return MT::Rec;
+    }
+
+    NeostepX1AudioProcessor::MidiLearnableParam targetToLearnable (NeostepX1AudioProcessor::EncoderTarget t) noexcept
+    {
+        using ET = NeostepX1AudioProcessor::EncoderTarget;
+        using MP = NeostepX1AudioProcessor::MidiLearnableParam;
+        switch (t)
+        {
+            case ET::MacroPitch:    return MP::MacroPitch;
+            case ET::MacroVelocity: return MP::MacroVelocity;
+            case ET::MacroGate:     return MP::MacroGate;
+            case ET::ProbTrig:      return MP::ProbTrig;
+            case ET::ProbVel:       return MP::ProbVel;
+            case ET::ProbGate:      return MP::ProbGate;
+            case ET::ProbOct:       return MP::ProbOct;
+            case ET::GrooveAmount:  return MP::GrooveAmount;
+            case ET::Lfo1Depth:     return MP::Lfo1Depth;
+            case ET::Lfo2Depth:     return MP::Lfo2Depth;
+            default:                return MP::None;
+        }
+    }
+
     double deterministicStepNoise (int64_t stepTick, int trackIdx, int stepIdx) noexcept
     {
         uint64_t x = static_cast<uint64_t> (stepTick + 1) * 0x9e3779b97f4a7c15ULL;
@@ -222,6 +304,14 @@ NeostepX1AudioProcessor::NeostepX1AudioProcessor()
             trackLfoLastHoldBucket[st][idx] = -1;
         }
     }
+
+    encoderTargets[0].store (EncoderTarget::MacroPitch,    std::memory_order_relaxed);
+    encoderTargets[1].store (EncoderTarget::MacroVelocity, std::memory_order_relaxed);
+    encoderTargets[2].store (EncoderTarget::GrooveAmount,  std::memory_order_relaxed);
+    encoderTargets[3].store (EncoderTarget::Lfo1Depth,     std::memory_order_relaxed);
+
+    for (auto& cc : midiCcMappings)
+        cc.store (-1, std::memory_order_relaxed);
 }
 
 NeostepX1AudioProcessor::~NeostepX1AudioProcessor() = default;
@@ -323,6 +413,13 @@ void NeostepX1AudioProcessor::prepareToPlay (double sampleRate, int)
     lastHostPpq = 0.0;
     lastHostTimeSec = 0.0;
     lastHostTimeSamples = 0;
+
+    metronomeBeatAccumulator = 0.0;
+    metronomeClickRemainingSamples = 0;
+    metronomeClickTotalSamples = 1;
+    metronomeClickPhase = 0.0;
+    metronomeActiveMidiNote = -1;
+    metronomeMidiOffRemaining = 0;
 
     for (int t = 0; t < numTracks; ++t)
     {
@@ -581,12 +678,92 @@ void NeostepX1AudioProcessor::resetSequenceToStart (int initialPlayheadValue) no
         }
     }
 
+    metronomeBeatAccumulator = 0.0;
     clearPendingGrooveNotes();
     stepRecordCursor.store (0, std::memory_order_relaxed);
     stepProgressSamples = 0.0;
     masterStepCounter = -1;
     hasStartedOnce = false;
     needsAllNotesOff.store (true, std::memory_order_release);
+}
+
+void NeostepX1AudioProcessor::advanceAndRenderMetronome (juce::AudioBuffer<float>& buffer,
+                                                       juce::MidiBuffer& midiMessages,
+                                                       int sampleIndex,
+                                                       double samplesPerBeat,
+                                                       bool shouldAdvance,
+                                                       bool hasPpq,
+                                                       double currentPpq) noexcept
+{
+    if (metronomeMidiOffRemaining > 0)
+    {
+        --metronomeMidiOffRemaining;
+        if (metronomeMidiOffRemaining == 0 && metronomeActiveMidiNote >= 0)
+        {
+            midiMessages.addEvent (juce::MidiMessage::noteOff (10, metronomeActiveMidiNote), sampleIndex);
+            metronomeActiveMidiNote = -1;
+        }
+    }
+
+    const bool enabled = metronomeEnabled.load (std::memory_order_acquire);
+    if (! enabled)
+    {
+        metronomeClickRemainingSamples = 0;
+        return;
+    }
+
+    if (shouldAdvance)
+    {
+        const double inc = 1.0 / juce::jmax (1.0, samplesPerBeat);
+        const double prevAcc = metronomeBeatAccumulator;
+        metronomeBeatAccumulator += inc;
+
+        const int prevBeat = static_cast<int> (std::floor (prevAcc));
+        const int currBeat = static_cast<int> (std::floor (metronomeBeatAccumulator));
+
+        if (currBeat > prevBeat)
+        {
+            int beatInBar = currBeat % 4;
+            if (hasPpq)
+            {
+                const double blockOffsetBeats = static_cast<double> (sampleIndex) / juce::jmax (1.0, samplesPerBeat);
+                const double exactBeat = currentPpq + blockOffsetBeats;
+                beatInBar = ((static_cast<int> (std::floor (exactBeat)) % 4) + 4) % 4;
+            }
+
+            const bool isDownbeat = (beatInBar == 0);
+            metronomeClickFreq = isDownbeat ? 1320.0 : 880.0;
+            metronomeClickTotalSamples = juce::jmax (1, static_cast<int> (currentSampleRate * 0.035));
+            metronomeClickRemainingSamples = metronomeClickTotalSamples;
+            metronomeClickPhase = 0.0;
+
+            if (metronomeMidiClick.load (std::memory_order_relaxed))
+            {
+                const int note = isDownbeat ? 77 : 76;
+                const int vel  = isDownbeat ? 115 : 85;
+                midiMessages.addEvent (juce::MidiMessage::noteOn (10, note, static_cast<juce::uint8> (vel)), sampleIndex);
+                metronomeActiveMidiNote = note;
+                metronomeMidiOffRemaining = juce::jmax (1, static_cast<int> (currentSampleRate * 0.04));
+            }
+        }
+    }
+
+    if (metronomeClickRemainingSamples > 0)
+    {
+        const int elapsed = metronomeClickTotalSamples - metronomeClickRemainingSamples;
+        const double progress = static_cast<double> (elapsed) / static_cast<double> (metronomeClickTotalSamples);
+        const double env = std::exp (-5.5 * progress) * (1.0 - progress);
+        const float sampleVal = static_cast<float> (std::sin (metronomeClickPhase) * env * 0.25);
+
+        metronomeClickPhase += (juce::MathConstants<double>::twoPi * metronomeClickFreq) / currentSampleRate;
+        if (metronomeClickPhase >= juce::MathConstants<double>::twoPi)
+            metronomeClickPhase -= juce::MathConstants<double>::twoPi;
+
+        for (int ch = 0; ch < buffer.getNumChannels(); ++ch)
+            buffer.addSample (ch, sampleIndex, sampleVal);
+
+        --metronomeClickRemainingSamples;
+    }
 }
 
 void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
@@ -748,70 +925,120 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     const bool isPitchTarget = trackPitchMode[stTarget].load (std::memory_order_acquire);
     const int recInChannel   = recordingInputChannel.load (std::memory_order_acquire);
 
+    const auto thruMode = midiThruMode.load (std::memory_order_acquire);
+    const bool allowThru = (thruMode == MidiThruMode::On)
+                        || (thruMode == MidiThruMode::Rec && (isRecNow || activeMode == RecordMode::Step));
+    const int thruChannel = resolveTrackOutputChannel (targetTrack, isPitchTarget);
+
     for (const auto metadata : incomingMidi)
     {
         const auto msg = metadata.getMessage();
-        if (! msg.isNoteOn())
-            continue;
+        const bool channelMatches = (recInChannel < 1 || recInChannel > 16 || msg.getChannel() == recInChannel);
 
-        if (recInChannel >= 1 && recInChannel <= 16 && msg.getChannel() != recInChannel)
-            continue;
-
-        const int incomingNote = juce::jlimit (0, 127, msg.getNoteNumber());
-        const int incomingVel  = juce::jlimit (1, 127, static_cast<int> (msg.getVelocity()));
-
-        if (activeMode == RecordMode::Step)
+        if (msg.isController())
         {
-            const int cursor = juce::jlimit (0, targetLen - 1, stepRecordCursor.load (std::memory_order_relaxed));
-            const auto ss = static_cast<size_t> (cursor);
-
-            stepActive[stTarget][ss].store (true, std::memory_order_relaxed);
-            stepFiredInCycle[stTarget][ss].store (true, std::memory_order_relaxed);
-            if (isPitchTarget)
-                stepPitch[stTarget][ss].store (incomingNote, std::memory_order_relaxed);
-            stepVelocity[stTarget][ss].store (incomingVel, std::memory_order_relaxed);
-
-            playheadStep[stTarget].store (cursor, std::memory_order_relaxed);
-            stepRecordCursor.store ((cursor + 1) % targetLen, std::memory_order_relaxed);
-            bumpStateRevision();
-        }
-        else if (shouldAdvance && isRecNow)
-        {
-            int targetStep = playheadStep[stTarget].load (std::memory_order_relaxed);
-            if (targetStep < 0)
-                targetStep = 0;
-            targetStep = juce::jlimit (0, targetLen - 1, targetStep);
-            const auto ss = static_cast<size_t> (targetStep);
-
-            if (activeMode == RecordMode::Live && ! liveClearedTrackInCycle[stTarget].load (std::memory_order_relaxed))
+            if (channelMatches)
             {
-                for (int s = 0; s < targetLen; ++s)
+                const int ccNum = msg.getControllerNumber();
+                const int ccVal = msg.getControllerValue();
+
+                const auto learnTarget = activeMidiLearnParam.load (std::memory_order_acquire);
+                if (learnTarget != MidiLearnableParam::None)
                 {
-                    stepActive[stTarget][static_cast<size_t> (s)].store (false, std::memory_order_relaxed);
-                    liveClearedStepInCycle[stTarget][static_cast<size_t> (s)].store (false, std::memory_order_relaxed);
+                    setMidiCcMapping (learnTarget, ccNum);
+                    activeMidiLearnParam.store (MidiLearnableParam::None, std::memory_order_release);
+                    applyMidiCcToParam (learnTarget, ccVal);
+                }
+                else
+                {
+                    for (int p = 1; p < numLearnableParams; ++p)
+                    {
+                        const int mappedCc = midiCcMappings[static_cast<size_t> (p)].load (std::memory_order_acquire);
+                        if (mappedCc == ccNum)
+                            applyMidiCcToParam (static_cast<MidiLearnableParam> (p), ccVal);
+                    }
+                }
+            }
+
+            if (allowThru && channelMatches)
+            {
+                midiMessages.addEvent (juce::MidiMessage::controllerEvent (thruChannel,
+                                                                         msg.getControllerNumber(),
+                                                                         msg.getControllerValue()),
+                                       metadata.samplePosition);
+            }
+            continue;
+        }
+
+        if (msg.isNoteOn() && channelMatches)
+        {
+            const int incomingNote = juce::jlimit (0, 127, msg.getNoteNumber());
+            const int incomingVel  = juce::jlimit (1, 127, static_cast<int> (msg.getVelocity()));
+
+            if (activeMode == RecordMode::Step)
+            {
+                const int cursor = juce::jlimit (0, targetLen - 1, stepRecordCursor.load (std::memory_order_relaxed));
+                const auto ss = static_cast<size_t> (cursor);
+
+                stepActive[stTarget][ss].store (true, std::memory_order_relaxed);
+                stepFiredInCycle[stTarget][ss].store (true, std::memory_order_relaxed);
+                if (isPitchTarget)
+                    stepPitch[stTarget][ss].store (incomingNote, std::memory_order_relaxed);
+                stepVelocity[stTarget][ss].store (incomingVel, std::memory_order_relaxed);
+
+                playheadStep[stTarget].store (cursor, std::memory_order_relaxed);
+                stepRecordCursor.store ((cursor + 1) % targetLen, std::memory_order_relaxed);
+                bumpStateRevision();
+            }
+            else if (shouldAdvance && isRecNow)
+            {
+                int targetStep = playheadStep[stTarget].load (std::memory_order_relaxed);
+                if (targetStep < 0)
+                    targetStep = 0;
+                targetStep = juce::jlimit (0, targetLen - 1, targetStep);
+                const auto ss = static_cast<size_t> (targetStep);
+
+                if (activeMode == RecordMode::Live && ! liveClearedTrackInCycle[stTarget].load (std::memory_order_relaxed))
+                {
+                    for (int s = 0; s < targetLen; ++s)
+                    {
+                        stepActive[stTarget][static_cast<size_t> (s)].store (false, std::memory_order_relaxed);
+                        liveClearedStepInCycle[stTarget][static_cast<size_t> (s)].store (false, std::memory_order_relaxed);
+                    }
+
+                    liveClearedTrackInCycle[stTarget].store (true, std::memory_order_relaxed);
                 }
 
-                liveClearedTrackInCycle[stTarget].store (true, std::memory_order_relaxed);
-            }
+                if (activeMode == RecordMode::Live && ! liveClearedStepInCycle[stTarget][ss].load (std::memory_order_relaxed))
+                {
+                    stepActive[stTarget][ss].store (false, std::memory_order_relaxed);
+                    liveClearedStepInCycle[stTarget][ss].store (true, std::memory_order_relaxed);
+                }
 
-            if (activeMode == RecordMode::Live && ! liveClearedStepInCycle[stTarget][ss].load (std::memory_order_relaxed))
+                stepActive[stTarget][ss].store (true, std::memory_order_relaxed);
+                stepFiredInCycle[stTarget][ss].store (true, std::memory_order_relaxed);
+                if (isPitchTarget)
+                    stepPitch[stTarget][ss].store (incomingNote, std::memory_order_relaxed);
+                stepVelocity[stTarget][ss].store (incomingVel, std::memory_order_relaxed);
+
+                bumpStateRevision();
+            }
+        }
+
+        if (allowThru && channelMatches)
+        {
+            if (msg.isNoteOn())
             {
-                stepActive[stTarget][ss].store (false, std::memory_order_relaxed);
-                liveClearedStepInCycle[stTarget][ss].store (true, std::memory_order_relaxed);
+                midiMessages.addEvent (juce::MidiMessage::noteOn (thruChannel, msg.getNoteNumber(), msg.getVelocity()),
+                                       metadata.samplePosition);
             }
-
-            stepActive[stTarget][ss].store (true, std::memory_order_relaxed);
-            stepFiredInCycle[stTarget][ss].store (true, std::memory_order_relaxed);
-            if (isPitchTarget)
-                stepPitch[stTarget][ss].store (incomingNote, std::memory_order_relaxed);
-            stepVelocity[stTarget][ss].store (incomingVel, std::memory_order_relaxed);
-
-            bumpStateRevision();
+            else if (msg.isNoteOff())
+            {
+                midiMessages.addEvent (juce::MidiMessage::noteOff (thruChannel, msg.getNoteNumber()),
+                                       metadata.samplePosition);
+            }
         }
     }
-
-    if (! shouldAdvance)
-        return;
 
     const double samplesPerBeat = (currentSampleRate * 60.0) / juce::jmax (20.0, effectiveBpm);
     const double samplesPerStep = juce::jmax (1.0, samplesPerBeat * 0.25);
@@ -820,6 +1047,12 @@ void NeostepX1AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
 
     for (int sample = 0; sample < numSamples; ++sample)
     {
+        advanceAndRenderMetronome (buffer, midiMessages, sample, samplesPerBeat,
+                                 shouldAdvance, hasPpq, currentPpq);
+
+        if (! shouldAdvance)
+            continue;
+
         for (int t = 0; t < numTracks; ++t)
         {
             const auto st = static_cast<size_t> (t);
@@ -1034,7 +1267,7 @@ juce::AudioProcessorEditor* NeostepX1AudioProcessor::createEditor()
 void NeostepX1AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     juce::ValueTree state ("NeostepX1State");
-    state.setProperty ("version", 8, nullptr);
+    state.setProperty ("version", 9, nullptr);
     state.setProperty ("selectedTrack", getSelectedTrack(), nullptr);
     state.setProperty ("loopEnabled", isLoopEnabled(), nullptr);
     state.setProperty ("hostSyncEnabled", isHostSyncEnabled(), nullptr);
@@ -1043,6 +1276,21 @@ void NeostepX1AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     state.setProperty ("recordingInputChannel", getRecordingInputChannel(), nullptr);
     state.setProperty ("defaultPitchOutputChannel", getDefaultPitchOutputChannel(), nullptr);
     state.setProperty ("defaultDrumOutputChannel", getDefaultDrumOutputChannel(), nullptr);
+
+    state.setProperty ("metronomeEnabled", isMetronomeEnabled(), nullptr);
+    state.setProperty ("metronomeMidiClick", isMetronomeMidiClick(), nullptr);
+    state.setProperty ("midiThruMode", midiThruModeToName (getMidiThruMode()), nullptr);
+
+    for (int i = 0; i < 4; ++i)
+        state.setProperty ("encoder_" + juce::String (i) + "_target",
+                           encoderTargetToName (getEncoderTarget (i)),
+                           nullptr);
+
+    juce::StringArray ccTokens;
+    ccTokens.ensureStorageAllocated (numLearnableParams);
+    for (int p = 0; p < numLearnableParams; ++p)
+        ccTokens.add (juce::String (getMidiCcMapping (static_cast<MidiLearnableParam> (p))));
+    state.setProperty ("midiCcMappings", ccTokens.joinIntoString (","), nullptr);
 
     for (int t = 0; t < numTracks; ++t)
     {
@@ -1112,6 +1360,36 @@ void NeostepX1AudioProcessor::setStateInformation (const void* data, int sizeInB
         setRecordingInputChannel (static_cast<int> (state.getProperty ("recordingInputChannel", 0)));
         setDefaultPitchOutputChannel (static_cast<int> (state.getProperty ("defaultPitchOutputChannel", 1)));
         setDefaultDrumOutputChannel (static_cast<int> (state.getProperty ("defaultDrumOutputChannel", 10)));
+
+        setMetronomeEnabled (static_cast<bool> (state.getProperty ("metronomeEnabled", false)));
+        setMetronomeMidiClick (static_cast<bool> (state.getProperty ("metronomeMidiClick", false)));
+        setMidiThruMode (midiThruModeFromString (state.getProperty ("midiThruMode", "REC").toString()));
+
+        const std::array<EncoderTarget, 4> defaultEncTargets {
+            EncoderTarget::MacroPitch,
+            EncoderTarget::MacroVelocity,
+            EncoderTarget::GrooveAmount,
+            EncoderTarget::Lfo1Depth
+        };
+
+        for (int i = 0; i < 4; ++i)
+        {
+            const juce::String key = "encoder_" + juce::String (i) + "_target";
+            if (state.hasProperty (key))
+                setEncoderTarget (i, encoderTargetFromString (state.getProperty (key).toString()));
+            else
+                setEncoderTarget (i, defaultEncTargets[static_cast<size_t> (i)]);
+        }
+
+        clearAllMidiMappings();
+        juce::StringArray ccTokens;
+        ccTokens.addTokens (state.getProperty ("midiCcMappings", "").toString(), ",", "");
+        for (int p = 1; p < numLearnableParams && p < ccTokens.size(); ++p)
+        {
+            const int ccVal = ccTokens[p].getIntValue();
+            if (ccVal >= 0 && ccVal <= 127)
+                setMidiCcMapping (static_cast<MidiLearnableParam> (p), ccVal);
+        }
 
         // Legacy-Fallback aus v7 (falls global gespeichert)
         const float legacyProbTrig = static_cast<float> (state.getProperty ("probTrig", 1.0f));
@@ -1701,6 +1979,7 @@ float NeostepX1AudioProcessor::getTrackLfoCurrentValue (int trackIndex, int lfoI
 void NeostepX1AudioProcessor::setRecordingInputChannel (int channel) noexcept
 {
     recordingInputChannel.store (juce::jlimit (0, 16, channel), std::memory_order_release);
+    bumpStateRevision();
 }
 
 int NeostepX1AudioProcessor::getRecordingInputChannel() const noexcept
@@ -1711,6 +1990,7 @@ int NeostepX1AudioProcessor::getRecordingInputChannel() const noexcept
 void NeostepX1AudioProcessor::setDefaultPitchOutputChannel (int channel) noexcept
 {
     defaultPitchOutputChannel.store (juce::jlimit (1, 16, channel), std::memory_order_release);
+    bumpStateRevision();
 }
 
 int NeostepX1AudioProcessor::getDefaultPitchOutputChannel() const noexcept
@@ -1721,11 +2001,387 @@ int NeostepX1AudioProcessor::getDefaultPitchOutputChannel() const noexcept
 void NeostepX1AudioProcessor::setDefaultDrumOutputChannel (int channel) noexcept
 {
     defaultDrumOutputChannel.store (juce::jlimit (1, 16, channel), std::memory_order_release);
+    bumpStateRevision();
 }
 
 int NeostepX1AudioProcessor::getDefaultDrumOutputChannel() const noexcept
 {
     return defaultDrumOutputChannel.load (std::memory_order_acquire);
+}
+
+void NeostepX1AudioProcessor::setMetronomeEnabled (bool enabled) noexcept
+{
+    metronomeEnabled.store (enabled, std::memory_order_release);
+    bumpStateRevision();
+}
+
+void NeostepX1AudioProcessor::toggleMetronomeEnabled() noexcept
+{
+    setMetronomeEnabled (! isMetronomeEnabled());
+}
+
+bool NeostepX1AudioProcessor::isMetronomeEnabled() const noexcept
+{
+    return metronomeEnabled.load (std::memory_order_acquire);
+}
+
+void NeostepX1AudioProcessor::setMetronomeMidiClick (bool enabled) noexcept
+{
+    metronomeMidiClick.store (enabled, std::memory_order_release);
+    bumpStateRevision();
+}
+
+bool NeostepX1AudioProcessor::isMetronomeMidiClick() const noexcept
+{
+    return metronomeMidiClick.load (std::memory_order_acquire);
+}
+
+void NeostepX1AudioProcessor::setMidiThruMode (MidiThruMode mode) noexcept
+{
+    midiThruMode.store (mode, std::memory_order_release);
+    bumpStateRevision();
+}
+
+void NeostepX1AudioProcessor::cycleMidiThruMode (int delta) noexcept
+{
+    constexpr int count = 3;
+    const int cur = static_cast<int> (midiThruMode.load (std::memory_order_acquire));
+    const int next = ((cur + delta) % count + count) % count;
+    setMidiThruMode (static_cast<MidiThruMode> (next));
+}
+
+NeostepX1AudioProcessor::MidiThruMode NeostepX1AudioProcessor::getMidiThruMode() const noexcept
+{
+    return midiThruMode.load (std::memory_order_acquire);
+}
+
+void NeostepX1AudioProcessor::setSettingsOverlayOpen (bool open) noexcept
+{
+    settingsOverlayOpen.store (open, std::memory_order_release);
+    bumpStateRevision();
+}
+
+void NeostepX1AudioProcessor::toggleSettingsOverlayOpen() noexcept
+{
+    setSettingsOverlayOpen (! isSettingsOverlayOpen());
+}
+
+bool NeostepX1AudioProcessor::isSettingsOverlayOpen() const noexcept
+{
+    return settingsOverlayOpen.load (std::memory_order_acquire);
+}
+
+const char* NeostepX1AudioProcessor::getEncoderTargetShortName (EncoderTarget target) noexcept
+{
+    switch (target)
+    {
+        case EncoderTarget::Off:           return "OFF";
+        case EncoderTarget::MacroPitch:    return "PITCH";
+        case EncoderTarget::MacroVelocity: return "VEL";
+        case EncoderTarget::MacroGate:     return "GATE";
+        case EncoderTarget::ProbTrig:      return "P:TRIG";
+        case EncoderTarget::ProbVel:       return "P:VEL";
+        case EncoderTarget::ProbGate:      return "P:GATE";
+        case EncoderTarget::ProbOct:       return "P:OCT";
+        case EncoderTarget::GrooveAmount:  return "GRV AMT";
+        case EncoderTarget::Lfo1Rate:      return "LFO1 RT";
+        case EncoderTarget::Lfo1Depth:     return "LFO1 DP";
+        case EncoderTarget::Lfo2Rate:      return "LFO2 RT";
+        case EncoderTarget::Lfo2Depth:     return "LFO2 DP";
+    }
+    return "OFF";
+}
+
+void NeostepX1AudioProcessor::setEncoderTarget (int encIndex, EncoderTarget target) noexcept
+{
+    if (encIndex >= 0 && encIndex < 4)
+    {
+        encoderTargets[static_cast<size_t> (encIndex)].store (target, std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+void NeostepX1AudioProcessor::cycleEncoderTarget (int encIndex, int delta) noexcept
+{
+    if (encIndex >= 0 && encIndex < 4)
+    {
+        constexpr int count = 13;
+        const int cur = static_cast<int> (encoderTargets[static_cast<size_t> (encIndex)].load (std::memory_order_acquire));
+        const int next = ((cur + delta) % count + count) % count;
+        setEncoderTarget (encIndex, static_cast<EncoderTarget> (next));
+    }
+}
+
+NeostepX1AudioProcessor::EncoderTarget NeostepX1AudioProcessor::getEncoderTarget (int encIndex) const noexcept
+{
+    if (encIndex < 0 || encIndex >= 4)
+        return EncoderTarget::Off;
+
+    return encoderTargets[static_cast<size_t> (encIndex)].load (std::memory_order_acquire);
+}
+
+float NeostepX1AudioProcessor::getParamNormalizedForTrack (int trackIndex, MidiLearnableParam param) const noexcept
+{
+    using MP = MidiLearnableParam;
+    const int t = juce::jlimit (0, numTracks - 1, trackIndex);
+
+    switch (param)
+    {
+        case MP::MacroPitch:
+            return juce::jlimit (0.0f, 1.0f, (static_cast<float> (getTrackMacroPitchSemitones (t)) + 24.0f) / 48.0f);
+        case MP::MacroVelocity:
+            return juce::jlimit (0.0f, 1.0f, (static_cast<float> (getTrackMacroVelocityDelta (t)) + 64.0f) / 128.0f);
+        case MP::MacroGate:
+            return juce::jlimit (0.0f, 1.0f, (getTrackMacroGateScale (t) - 0.25f) / 1.75f);
+        case MP::ProbTrig:
+            return getTrackProbTrig (t);
+        case MP::ProbVel:
+            return getTrackProbVel (t);
+        case MP::ProbGate:
+            return getTrackProbGate (t);
+        case MP::ProbOct:
+            return getTrackProbOct (t);
+        case MP::GrooveAmount:
+            return getTrackGrooveAmount (t);
+        case MP::Lfo1Depth:
+            return getTrackLfoDepth (t, 0);
+        case MP::Lfo2Depth:
+            return getTrackLfoDepth (t, 1);
+        case MP::Metronome:
+            return isMetronomeEnabled() ? 1.0f : 0.0f;
+        default:
+            return 0.0f;
+    }
+}
+
+void NeostepX1AudioProcessor::setParamNormalizedForTrack (int trackIndex, MidiLearnableParam param, float norm01) noexcept
+{
+    using MP = MidiLearnableParam;
+    const int t = juce::jlimit (0, numTracks - 1, trackIndex);
+    const float v = juce::jlimit (0.0f, 1.0f, norm01);
+
+    switch (param)
+    {
+        case MP::MacroPitch:
+            setTrackMacroPitchSemitones (t, static_cast<int> (std::round (v * 48.0f - 24.0f)));
+            break;
+        case MP::MacroVelocity:
+            setTrackMacroVelocityDelta (t, static_cast<int> (std::round (v * 128.0f - 64.0f)));
+            break;
+        case MP::MacroGate:
+            setTrackMacroGateScale (t, 0.25f + v * 1.75f);
+            break;
+        case MP::ProbTrig:
+            setTrackProbTrig (t, v);
+            break;
+        case MP::ProbVel:
+            setTrackProbVel (t, v);
+            break;
+        case MP::ProbGate:
+            setTrackProbGate (t, v);
+            break;
+        case MP::ProbOct:
+            setTrackProbOct (t, v);
+            break;
+        case MP::GrooveAmount:
+            setTrackGrooveAmount (t, v);
+            break;
+        case MP::Lfo1Depth:
+            setTrackLfoDepth (t, 0, v);
+            break;
+        case MP::Lfo2Depth:
+            setTrackLfoDepth (t, 1, v);
+            break;
+        case MP::Metronome:
+            setMetronomeEnabled (v >= 0.5f);
+            break;
+        default:
+            break;
+    }
+}
+
+void NeostepX1AudioProcessor::setEncoderNormalizedValue (int encIndex, float norm01) noexcept
+{
+    if (encIndex < 0 || encIndex >= 4)
+        return;
+
+    const int track = getSelectedTrack();
+    const float v = juce::jlimit (0.0f, 1.0f, norm01);
+    const auto target = getEncoderTarget (encIndex);
+
+    switch (target)
+    {
+        case EncoderTarget::Off:
+            break;
+        case EncoderTarget::MacroPitch:
+        case EncoderTarget::MacroVelocity:
+        case EncoderTarget::MacroGate:
+        case EncoderTarget::ProbTrig:
+        case EncoderTarget::ProbVel:
+        case EncoderTarget::ProbGate:
+        case EncoderTarget::ProbOct:
+        case EncoderTarget::GrooveAmount:
+        case EncoderTarget::Lfo1Depth:
+        case EncoderTarget::Lfo2Depth:
+            setParamNormalizedForTrack (track, targetToLearnable (target), v);
+            break;
+        case EncoderTarget::Lfo1Rate:
+        case EncoderTarget::Lfo2Rate:
+        {
+            const int lfoIdx = (target == EncoderTarget::Lfo1Rate) ? 0 : 1;
+            const float rate = 0.125f * std::pow (64.0f, v);
+            setTrackLfoRate (track, lfoIdx, rate);
+            break;
+        }
+    }
+}
+
+float NeostepX1AudioProcessor::getEncoderNormalizedValue (int encIndex) const noexcept
+{
+    if (encIndex < 0 || encIndex >= 4)
+        return 0.0f;
+
+    const int track = getSelectedTrack();
+    const auto target = getEncoderTarget (encIndex);
+
+    switch (target)
+    {
+        case EncoderTarget::Off:
+            return 0.0f;
+        case EncoderTarget::Lfo1Rate:
+        case EncoderTarget::Lfo2Rate:
+        {
+            const int lfoIdx = (target == EncoderTarget::Lfo1Rate) ? 0 : 1;
+            const float r = juce::jlimit (0.125f, 8.0f, getTrackLfoRate (track, lfoIdx));
+            return juce::jlimit (0.0f, 1.0f, std::log (r / 0.125f) / std::log (64.0f));
+        }
+        default:
+            return getParamNormalizedForTrack (track, targetToLearnable (target));
+    }
+}
+
+void NeostepX1AudioProcessor::resetEncoderToDefault (int encIndex) noexcept
+{
+    if (encIndex < 0 || encIndex >= 4)
+        return;
+
+    const int track = getSelectedTrack();
+    switch (getEncoderTarget (encIndex))
+    {
+        case EncoderTarget::MacroPitch:    setTrackMacroPitchSemitones (track, 0); break;
+        case EncoderTarget::MacroVelocity: setTrackMacroVelocityDelta (track, 0); break;
+        case EncoderTarget::MacroGate:     setTrackMacroGateScale (track, 1.0f); break;
+        case EncoderTarget::ProbTrig:      setTrackProbTrig (track, 1.0f); break;
+        case EncoderTarget::ProbVel:       setTrackProbVel (track, 0.0f); break;
+        case EncoderTarget::ProbGate:      setTrackProbGate (track, 0.0f); break;
+        case EncoderTarget::ProbOct:       setTrackProbOct (track, 0.0f); break;
+        case EncoderTarget::GrooveAmount:  setTrackGrooveAmount (track, 0.0f); break;
+        case EncoderTarget::Lfo1Rate:      setTrackLfoRate (track, 0, 1.0f); break;
+        case EncoderTarget::Lfo1Depth:     setTrackLfoDepth (track, 0, 0.0f); break;
+        case EncoderTarget::Lfo2Rate:      setTrackLfoRate (track, 1, 1.0f); break;
+        case EncoderTarget::Lfo2Depth:     setTrackLfoDepth (track, 1, 0.0f); break;
+        default:                           break;
+    }
+}
+
+juce::String NeostepX1AudioProcessor::getEncoderFormattedValue (int encIndex) const
+{
+    if (encIndex < 0 || encIndex >= 4)
+        return "-";
+
+    const int track = getSelectedTrack();
+    switch (getEncoderTarget (encIndex))
+    {
+        case EncoderTarget::Off:
+            return "--";
+        case EncoderTarget::MacroPitch:
+        {
+            const int st = getTrackMacroPitchSemitones (track);
+            return (st > 0 ? "+" : "") + juce::String (st) + "st";
+        }
+        case EncoderTarget::MacroVelocity:
+        {
+            const int d = getTrackMacroVelocityDelta (track);
+            return (d > 0 ? "+" : "") + juce::String (d);
+        }
+        case EncoderTarget::MacroGate:
+            return juce::String (getTrackMacroGateScale (track), 2) + "x";
+        case EncoderTarget::ProbTrig:
+            return juce::String (static_cast<int> (std::round (getTrackProbTrig (track) * 100.0f))) + "%";
+        case EncoderTarget::ProbVel:
+            return juce::String (static_cast<int> (std::round (getTrackProbVel (track) * 100.0f))) + "%";
+        case EncoderTarget::ProbGate:
+            return juce::String (static_cast<int> (std::round (getTrackProbGate (track) * 100.0f))) + "%";
+        case EncoderTarget::ProbOct:
+            return juce::String (static_cast<int> (std::round (getTrackProbOct (track) * 100.0f))) + "%";
+        case EncoderTarget::GrooveAmount:
+            return juce::String (static_cast<int> (std::round (getTrackGrooveAmount (track) * 100.0f))) + "%";
+        case EncoderTarget::Lfo1Rate:
+            return juce::String (getTrackLfoRate (track, 0), 2);
+        case EncoderTarget::Lfo1Depth:
+            return juce::String (static_cast<int> (std::round (getTrackLfoDepth (track, 0) * 100.0f))) + "%";
+        case EncoderTarget::Lfo2Rate:
+            return juce::String (getTrackLfoRate (track, 1), 2);
+        case EncoderTarget::Lfo2Depth:
+            return juce::String (static_cast<int> (std::round (getTrackLfoDepth (track, 1) * 100.0f))) + "%";
+    }
+    return "-";
+}
+
+void NeostepX1AudioProcessor::startMidiLearn (MidiLearnableParam param) noexcept
+{
+    activeMidiLearnParam.store (param, std::memory_order_release);
+    bumpStateRevision();
+}
+
+void NeostepX1AudioProcessor::cancelMidiLearn() noexcept
+{
+    activeMidiLearnParam.store (MidiLearnableParam::None, std::memory_order_release);
+    bumpStateRevision();
+}
+
+NeostepX1AudioProcessor::MidiLearnableParam NeostepX1AudioProcessor::getActiveMidiLearnParam() const noexcept
+{
+    return activeMidiLearnParam.load (std::memory_order_acquire);
+}
+
+void NeostepX1AudioProcessor::setMidiCcMapping (MidiLearnableParam param, int ccNumber) noexcept
+{
+    const int idx = static_cast<int> (param);
+    if (idx > 0 && idx < numLearnableParams)
+    {
+        midiCcMappings[static_cast<size_t> (idx)].store (juce::jlimit (-1, 127, ccNumber), std::memory_order_release);
+        bumpStateRevision();
+    }
+}
+
+int NeostepX1AudioProcessor::getMidiCcMapping (MidiLearnableParam param) const noexcept
+{
+    const int idx = static_cast<int> (param);
+    if (idx <= 0 || idx >= numLearnableParams)
+        return -1;
+
+    return midiCcMappings[static_cast<size_t> (idx)].load (std::memory_order_acquire);
+}
+
+void NeostepX1AudioProcessor::clearAllMidiMappings() noexcept
+{
+    for (size_t i = 1; i < midiCcMappings.size(); ++i)
+        midiCcMappings[i].store (-1, std::memory_order_release);
+    activeMidiLearnParam.store (MidiLearnableParam::None, std::memory_order_release);
+    bumpStateRevision();
+}
+
+void NeostepX1AudioProcessor::applyMidiCcToParam (MidiLearnableParam param, int ccValue) noexcept
+{
+    const float norm = juce::jlimit (0.0f, 1.0f, static_cast<float> (ccValue) / 127.0f);
+    using MP = MidiLearnableParam;
+
+    if (param == MP::Enc1) setEncoderNormalizedValue (0, norm);
+    else if (param == MP::Enc2) setEncoderNormalizedValue (1, norm);
+    else if (param == MP::Enc3) setEncoderNormalizedValue (2, norm);
+    else if (param == MP::Enc4) setEncoderNormalizedValue (3, norm);
+    else setParamNormalizedForTrack (getSelectedTrack(), param, norm);
 }
 
 void NeostepX1AudioProcessor::setStepPitch (int trackIndex, int stepIndex, int midiNote) noexcept

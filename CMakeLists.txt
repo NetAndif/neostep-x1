@@ -100,6 +100,9 @@ target_sources(NeostepX1
         Source/UI/MacroKnobsOverlay.h
         Source/UI/ProbabilityKnobsOverlay.h
         Source/UI/LfosOverlay.h
+        Source/UI/EncodersOverlay.h
+        Source/UI/HeaderOverlay.h
+        Source/UI/SettingsOverlay.h
 )
 
 # Linken gegen BinaryData (falls vorhanden) und JUCE Module

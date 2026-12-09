@@ -53,6 +53,50 @@ public:
         Cc2
     };
 
+    enum class MidiThruMode
+    {
+        Off,
+        Rec,
+        On
+    };
+
+    enum class EncoderTarget
+    {
+        Off,
+        MacroPitch,
+        MacroVelocity,
+        MacroGate,
+        ProbTrig,
+        ProbVel,
+        ProbGate,
+        ProbOct,
+        GrooveAmount,
+        Lfo1Rate,
+        Lfo1Depth,
+        Lfo2Rate,
+        Lfo2Depth
+    };
+
+    enum class MidiLearnableParam
+    {
+        None,
+        Enc1,
+        Enc2,
+        Enc3,
+        Enc4,
+        MacroPitch,
+        MacroVelocity,
+        MacroGate,
+        ProbTrig,
+        ProbVel,
+        ProbGate,
+        ProbOct,
+        GrooveAmount,
+        Lfo1Depth,
+        Lfo2Depth,
+        Metronome
+    };
+
     NeostepX1AudioProcessor();
     ~NeostepX1AudioProcessor() override;
 
@@ -85,7 +129,7 @@ public:
     int getCurrentProgram() override;
     void setCurrentProgram (int index) override;
     const juce::String getProgramName (int index) override;
-    void changeProgramName (int index, const juce::String& newName) override;
+    void changeProgramName (int, const juce::String&) override;
 
     //==============================================================================
     void getStateInformation (juce::MemoryBlock& destData) override;
@@ -178,6 +222,43 @@ public:
     void setDefaultDrumOutputChannel (int channel) noexcept;
     int getDefaultDrumOutputChannel() const noexcept;
 
+    // Metronom, MIDI Thru & Settings-Zustand
+    void setMetronomeEnabled (bool enabled) noexcept;
+    void toggleMetronomeEnabled() noexcept;
+    bool isMetronomeEnabled() const noexcept;
+
+    void setMetronomeMidiClick (bool enabled) noexcept;
+    bool isMetronomeMidiClick() const noexcept;
+
+    void setMidiThruMode (MidiThruMode mode) noexcept;
+    void cycleMidiThruMode (int delta = 1) noexcept;
+    MidiThruMode getMidiThruMode() const noexcept;
+
+    void setSettingsOverlayOpen (bool open) noexcept;
+    void toggleSettingsOverlayOpen() noexcept;
+    bool isSettingsOverlayOpen() const noexcept;
+
+    // 4 Encoder
+    void setEncoderTarget (int encIndex, EncoderTarget target) noexcept;
+    void cycleEncoderTarget (int encIndex, int delta = 1) noexcept;
+    EncoderTarget getEncoderTarget (int encIndex) const noexcept;
+
+    void setEncoderNormalizedValue (int encIndex, float norm01) noexcept;
+    float getEncoderNormalizedValue (int encIndex) const noexcept;
+    void resetEncoderToDefault (int encIndex) noexcept;
+
+    static const char* getEncoderTargetShortName (EncoderTarget target) noexcept;
+    juce::String getEncoderFormattedValue (int encIndex) const;
+
+    // MIDI-Learn (CC 0..127, -1 = unmapped)
+    void startMidiLearn (MidiLearnableParam param) noexcept;
+    void cancelMidiLearn() noexcept;
+    MidiLearnableParam getActiveMidiLearnParam() const noexcept;
+
+    void setMidiCcMapping (MidiLearnableParam param, int ccNumber) noexcept;
+    int getMidiCcMapping (MidiLearnableParam param) const noexcept;
+    void clearAllMidiMappings() noexcept;
+
     static int getDefaultNoteForTrack (int trackIndex, bool pitchMode) noexcept;
 
     void setStepPitch (int trackIndex, int stepIndex, int midiNote) noexcept;
@@ -225,6 +306,8 @@ public:
     double getDisplayBpm() const noexcept;
 
 private:
+    static constexpr int numLearnableParams = 16;
+
     struct PendingNoteOff
     {
         bool active = false;
@@ -258,6 +341,18 @@ private:
                          int noteNumber,
                          int velocity,
                          int gateSamples) noexcept;
+
+    void advanceAndRenderMetronome (juce::AudioBuffer<float>& buffer,
+                                   juce::MidiBuffer& midiMessages,
+                                   int sampleIndex,
+                                   double samplesPerBeat,
+                                   bool shouldAdvance,
+                                   bool hasPpq,
+                                   double currentPpq) noexcept;
+
+    void applyMidiCcToParam (MidiLearnableParam param, int ccValue) noexcept;
+    float getParamNormalizedForTrack (int trackIndex, MidiLearnableParam param) const noexcept;
+    void setParamNormalizedForTrack (int trackIndex, MidiLearnableParam param, float norm01) noexcept;
 
     //==============================================================================
     std::array<std::array<std::atomic<bool>, numSteps>, numTracks> stepActive;
@@ -300,6 +395,10 @@ private:
     std::array<std::array<float, 2>, numTracks> trackLfoHoldValue {};
     std::array<std::array<int, 2>, numTracks> trackLfoLastHoldBucket {};
 
+    std::array<std::atomic<EncoderTarget>, 4> encoderTargets;
+    std::array<std::atomic<int>, numLearnableParams> midiCcMappings;
+    std::atomic<MidiLearnableParam> activeMidiLearnParam { MidiLearnableParam::None };
+
     std::array<PendingNoteOff, 32> pendingNoteOffs {};
     std::array<PendingGrooveNote, 32> pendingGrooveNotes {};
     std::atomic<bool> needsAllNotesOff { false };
@@ -308,6 +407,19 @@ private:
     std::atomic<int> recordingInputChannel { 0 }; // 0 = ALL
     std::atomic<int> defaultPitchOutputChannel { 1 };
     std::atomic<int> defaultDrumOutputChannel { 10 };
+
+    std::atomic<bool> metronomeEnabled { false };
+    std::atomic<bool> metronomeMidiClick { false };
+    std::atomic<MidiThruMode> midiThruMode { MidiThruMode::Rec };
+    std::atomic<bool> settingsOverlayOpen { false };
+
+    double metronomeBeatAccumulator = 0.0;
+    int metronomeClickRemainingSamples = 0;
+    int metronomeClickTotalSamples = 1;
+    double metronomeClickFreq = 880.0;
+    double metronomeClickPhase = 0.0;
+    int metronomeActiveMidiNote = -1;
+    int metronomeMidiOffRemaining = 0;
 
     std::atomic<int> selectedTrack { 0 };
     std::atomic<uint64_t> stateRevision { 1 };

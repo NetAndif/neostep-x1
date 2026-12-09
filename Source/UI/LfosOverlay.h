@@ -331,7 +331,7 @@ private:
 
         // Rate & Depth Werte im Reglerbereich
         g.setColour (juce::Colours::white);
-        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (11.0f, 18.0f * sx)));
+        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (12.0f, 20.0f * sx)));
         g.drawText (formatRate (rate), c.rate, juce::Justification::centred, false);
 
         const int depthPct = static_cast<int> (std::round (depth * 100.0f));

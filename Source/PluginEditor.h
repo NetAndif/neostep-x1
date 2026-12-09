@@ -10,6 +10,9 @@
 #include "UI/MacroKnobsOverlay.h"
 #include "UI/ProbabilityKnobsOverlay.h"
 #include "UI/LfosOverlay.h"
+#include "UI/HeaderOverlay.h"
+#include "UI/EncodersOverlay.h"
+#include "UI/SettingsOverlay.h"
 
 class NeostepX1AudioProcessorEditor : public juce::AudioProcessorEditor,
                                       private juce::Timer
@@ -33,6 +36,9 @@ private:
     MacroKnobsOverlay macroKnobsOverlay;
     ProbabilityKnobsOverlay probabilityKnobsOverlay;
     LfosOverlay lfosOverlay;
+    HeaderOverlay headerOverlay;
+    EncodersOverlay encodersOverlay;
+    SettingsOverlay settingsOverlay;
     juce::Image backgroundImage;
 
     uint64_t lastSyncedRevision = 0;

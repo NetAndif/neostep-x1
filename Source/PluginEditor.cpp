@@ -12,7 +12,10 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
       parameterLanesOverlay (audioProcessor, layout, lookAndFeel),
       macroKnobsOverlay (audioProcessor, layout, lookAndFeel),
       probabilityKnobsOverlay (audioProcessor, layout, lookAndFeel),
-      lfosOverlay (audioProcessor, layout, lookAndFeel)
+      lfosOverlay (audioProcessor, layout, lookAndFeel),
+      headerOverlay (audioProcessor, layout, lookAndFeel),
+      encodersOverlay (audioProcessor, layout, lookAndFeel),
+      settingsOverlay (audioProcessor, layout, lookAndFeel)
 {
     setLookAndFeel (&lookAndFeel);
 
@@ -29,7 +32,11 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
     addAndMakeVisible (macroKnobsOverlay);
     addAndMakeVisible (probabilityKnobsOverlay);
     addAndMakeVisible (lfosOverlay);
+    addAndMakeVisible (encodersOverlay);
     addAndMakeVisible (transportOverlay);
+    addAndMakeVisible (headerOverlay);
+    addChildComponent (settingsOverlay);
+    settingsOverlay.setVisible (audioProcessor.isSettingsOverlayOpen());
 
     stepGridOverlay.setSelectedTrack (audioProcessor.getSelectedTrack());
 
@@ -127,7 +134,10 @@ void NeostepX1AudioProcessorEditor::resized()
     macroKnobsOverlay.setBounds (bounds);
     probabilityKnobsOverlay.setBounds (bounds);
     lfosOverlay.setBounds (bounds);
+    encodersOverlay.setBounds (bounds);
     transportOverlay.setBounds (bounds);
+    headerOverlay.setBounds (bounds);
+    settingsOverlay.setBounds (bounds);
 }
 
 void NeostepX1AudioProcessorEditor::timerCallback()
@@ -180,4 +190,7 @@ void NeostepX1AudioProcessorEditor::timerCallback()
     macroKnobsOverlay.refreshFromProcessor();
     probabilityKnobsOverlay.refreshFromProcessor();
     lfosOverlay.refreshFromProcessor();
+    encodersOverlay.refreshFromProcessor();
+    headerOverlay.refreshFromProcessor();
+    settingsOverlay.refreshFromProcessor();
 }

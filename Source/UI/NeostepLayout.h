@@ -37,16 +37,12 @@ struct NeostepLayout
 
     juce::Rectangle<float> bpmBox     { 1080.0f, 64.0f, 130.0f, 56.0f };
     juce::Rectangle<float> tapButton  { 1222.0f, 64.0f, 72.0f, 56.0f };
-    juce::Rectangle<float> syncButton { 1306.0f, 64.0f, 126.0f, 56.0f };
+    juce::Rectangle<float> syncButton { 1308.0f, 64.0f, 138.0f, 56.0f };
 
-    juce::Rectangle<float> trigImmButton    { 1476.0f, 78.0f, 78.0f, 44.0f };
-    juce::Rectangle<float> trigPhaseButton  { 1560.0f, 78.0f, 84.0f, 44.0f };
-    juce::Rectangle<float> trig16thButton   { 1650.0f, 78.0f, 76.0f, 44.0f };
-    juce::Rectangle<float> trigQuarterButton{ 1732.0f, 78.0f, 76.0f, 44.0f };
-    juce::Rectangle<float> trigBarButton    { 1814.0f, 78.0f, 84.0f, 44.0f };
-    juce::Rectangle<float> latchButton      { 1930.0f, 64.0f, 110.0f, 56.0f };
-    juce::Rectangle<float> legatoButton     { 2056.0f, 78.0f, 112.0f, 44.0f };
-    juce::Rectangle<float> rst1Button       { 2174.0f, 78.0f, 112.0f, 44.0f };
+    // Header-Rechtsbereich (1462..2302): Metronom, MIDI Thru & Settings
+    juce::Rectangle<float> metroButton    { 1480.0f, 78.0f, 138.0f, 44.0f };
+    juce::Rectangle<float> midiThruButton { 1676.0f, 78.0f, 138.0f, 44.0f };
+    juce::Rectangle<float> settingsButton { 2002.0f, 78.0f, 138.0f, 44.0f };
 
     juce::Rectangle<float> presetBox { 2334.0f, 80.0f, 354.0f, 44.0f };
 
