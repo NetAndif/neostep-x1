@@ -4,12 +4,14 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include "PresetManager.h"
 
 class NeostepX1AudioProcessor : public juce::AudioProcessor
 {
 public:
     static constexpr int numTracks = 4;
     static constexpr int numSteps  = 32;
+    static constexpr int numLearnableParams = 25;
 
     enum class TransportState
     {
@@ -77,6 +79,13 @@ public:
         Lfo2Depth
     };
 
+    enum class EncoderCcMode
+    {
+        Absolute,
+        RelativeTwosComp,
+        RelativeBinOffset
+    };
+
     enum class MidiLearnableParam
     {
         None,
@@ -94,13 +103,26 @@ public:
         GrooveAmount,
         Lfo1Depth,
         Lfo2Depth,
-        Metronome
+        Metronome,
+        TransportPlayPause,
+        TransportStop,
+        TransportLoop,
+        TransportRec,
+        TransportTap,
+        TempoInc,
+        TempoDec,
+        PresetNext,
+        PresetPrev
     };
 
     NeostepX1AudioProcessor();
     ~NeostepX1AudioProcessor() override;
 
     uint64_t getStateRevision() const noexcept;
+    void bumpStateRevision() noexcept;
+
+    PresetManager& getPresetManager() noexcept { return presetManager; }
+    const PresetManager& getPresetManager() const noexcept { return presetManager; }
 
     //==============================================================================
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
@@ -230,6 +252,28 @@ public:
     void setMetronomeMidiClick (bool enabled) noexcept;
     bool isMetronomeMidiClick() const noexcept;
 
+    // Metronom-Konfiguration (MIDI, Velocity, Subdivision, Count-In, Beat-Pulse)
+    void setMetronomeChannel (int channel) noexcept;
+    int getMetronomeChannel() const noexcept;
+
+    void setMetronomeNotes (int downbeatNote, int beatNote) noexcept;
+    int getMetronomeDownbeatNote() const noexcept;
+    int getMetronomeBeatNote() const noexcept;
+
+    void setMetronomeVelocities (int downbeatVel, int beatVel) noexcept;
+    int getMetronomeDownbeatVelocity() const noexcept;
+    int getMetronomeBeatVelocity() const noexcept;
+
+    void setMetronomeEighthsEnabled (bool eighths) noexcept;
+    bool isMetronomeEighthsEnabled() const noexcept;
+
+    void setMetronomeCountInBars (int bars) noexcept; // 0, 1, 2
+    int getMetronomeCountInBars() const noexcept;
+    int getRemainingCountInBars() const noexcept;
+
+    // 0.0f .. 1.0f für visuellen Beat-Indikator in der UI
+    float getMetronomeBeatPulse() const noexcept;    
+
     void setMidiThruMode (MidiThruMode mode) noexcept;
     void cycleMidiThruMode (int delta = 1) noexcept;
     MidiThruMode getMidiThruMode() const noexcept;
@@ -243,6 +287,11 @@ public:
     void cycleEncoderTarget (int encIndex, int delta = 1) noexcept;
     EncoderTarget getEncoderTarget (int encIndex) const noexcept;
 
+    void setEncoderCcMode (int encIndex, EncoderCcMode mode) noexcept;
+    void cycleEncoderCcMode (int encIndex, int delta = 1) noexcept;
+    EncoderCcMode getEncoderCcMode (int encIndex) const noexcept;
+    static const char* getEncoderCcModeShortName (EncoderCcMode mode) noexcept;
+
     void setEncoderNormalizedValue (int encIndex, float norm01) noexcept;
     float getEncoderNormalizedValue (int encIndex) const noexcept;
     void resetEncoderToDefault (int encIndex) noexcept;
@@ -255,9 +304,13 @@ public:
     void cancelMidiLearn() noexcept;
     MidiLearnableParam getActiveMidiLearnParam() const noexcept;
 
-    void setMidiCcMapping (MidiLearnableParam param, int ccNumber) noexcept;
+    void setMidiCcMapping (MidiLearnableParam param, int ccNumber);
     int getMidiCcMapping (MidiLearnableParam param) const noexcept;
-    void clearAllMidiMappings() noexcept;
+    void clearAllMidiMappings();
+
+    // Interne Varianten ohne Disk-Save (für PresetManager::loadGlobalMidiMappings)
+    void setMidiCcMappingInternal (MidiLearnableParam param, int ccNumber) noexcept;
+    void clearAllMidiMappingsInternal() noexcept;
 
     static int getDefaultNoteForTrack (int trackIndex, bool pitchMode) noexcept;
 
@@ -291,6 +344,7 @@ public:
     void pressRec() noexcept;
     void toggleHostSync() noexcept;
     void tapTempo() noexcept;
+    void adjustTempo (int bpmDelta) noexcept;
     void setInternalBpm (double newBpm) noexcept;
     double getInternalBpm() const noexcept;
 
@@ -306,7 +360,6 @@ public:
     double getDisplayBpm() const noexcept;
 
 private:
-    static constexpr int numLearnableParams = 16;
 
     struct PendingNoteOff
     {
@@ -326,7 +379,6 @@ private:
         int delaySamples = 0;
     };
 
-    void bumpStateRevision() noexcept;
     void resetSequenceToStart (int initialPlayheadValue) noexcept;
     void flushPendingNoteOffs (juce::MidiBuffer& midiMessages, int sampleOffset) noexcept;
     void clearPendingGrooveNotes() noexcept;
@@ -351,6 +403,7 @@ private:
                                    double currentPpq) noexcept;
 
     void applyMidiCcToParam (MidiLearnableParam param, int ccValue) noexcept;
+    void applyEncoderCc (int encIndex, int ccValue, bool autoDetectRelativeOnLearn) noexcept;
     float getParamNormalizedForTrack (int trackIndex, MidiLearnableParam param) const noexcept;
     void setParamNormalizedForTrack (int trackIndex, MidiLearnableParam param, float norm01) noexcept;
 
@@ -396,8 +449,11 @@ private:
     std::array<std::array<int, 2>, numTracks> trackLfoLastHoldBucket {};
 
     std::array<std::atomic<EncoderTarget>, 4> encoderTargets;
+    std::array<std::atomic<EncoderCcMode>, 4> encoderCcModes;
     std::array<std::atomic<int>, numLearnableParams> midiCcMappings;
     std::atomic<MidiLearnableParam> activeMidiLearnParam { MidiLearnableParam::None };
+
+    PresetManager presetManager { *this };
 
     std::array<PendingNoteOff, 32> pendingNoteOffs {};
     std::array<PendingGrooveNote, 32> pendingGrooveNotes {};
@@ -410,6 +466,15 @@ private:
 
     std::atomic<bool> metronomeEnabled { false };
     std::atomic<bool> metronomeMidiClick { false };
+    std::atomic<int> metronomeChannel { 10 };
+    std::atomic<int> metronomeDownbeatNote { 77 };
+    std::atomic<int> metronomeBeatNote { 76 };
+    std::atomic<int> metronomeDownbeatVelocity { 115 };
+    std::atomic<int> metronomeBeatVelocity { 85 };
+    std::atomic<bool> metronomeEighths { false };
+    std::atomic<int> metronomeCountInBars { 0 };
+    std::atomic<int> remainingCountInBeats { 0 };
+    std::atomic<float> metronomeBeatPulse { 0.0f };
     std::atomic<MidiThruMode> midiThruMode { MidiThruMode::Rec };
     std::atomic<bool> settingsOverlayOpen { false };
 
@@ -439,6 +504,8 @@ private:
     int64_t masterStepCounter = -1;
     bool hasStartedOnce = false;
     int64_t lastTapTimeMs = 0;
+    int64_t lastTempoStepTimeMs = 0;
+    MidiLearnableParam lastTempoStepParam = MidiLearnableParam::None;
 
     bool lastHostPlaying = false;
     double lastHostPpq = 0.0;

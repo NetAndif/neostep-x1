@@ -103,11 +103,13 @@ target_sources(NeostepX1
         Source/UI/EncodersOverlay.h
         Source/UI/HeaderOverlay.h
         Source/UI/SettingsOverlay.h
+        Source/PresetManager.cpp
 )
 
 # Linken gegen BinaryData (falls vorhanden) und JUCE Module
 if(TARGET NeostepAssets)
     target_link_libraries(NeostepX1 PRIVATE NeostepAssets)
+    target_compile_definitions(NeostepX1 PRIVATE NEOSTEP_HAS_BINARY_DATA=1)
 endif()
 
 target_link_libraries(NeostepX1

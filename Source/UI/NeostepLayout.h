@@ -43,6 +43,7 @@ struct NeostepLayout
     juce::Rectangle<float> metroButton    { 1480.0f, 78.0f, 138.0f, 44.0f };
     juce::Rectangle<float> midiThruButton { 1676.0f, 78.0f, 138.0f, 44.0f };
     juce::Rectangle<float> settingsButton { 2002.0f, 78.0f, 138.0f, 44.0f };
+	juce::Rectangle<float> presetButton   { 2156.0f, 78.0f, 138.0f, 44.0f };
 
     juce::Rectangle<float> presetBox { 2334.0f, 80.0f, 354.0f, 44.0f };
 

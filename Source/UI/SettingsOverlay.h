@@ -1,6 +1,7 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
+#include <cmath>
 #include "NeostepLayout.h"
 #include "NeostepLookAndFeel.h"
 #include "../PluginProcessor.h"
@@ -55,7 +56,7 @@ public:
 
         g.setColour (juce::Colours::white);
         g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (16.0f, 26.0f * sx)));
-        g.drawText ("SETTINGS // MIDI, METRONOME & ENCODERS",
+        g.drawText ("SETTINGS // MIDI, METRONOME, TRANSPORT & ENCODERS",
                     modal.withHeight (44.0f * sx).reduced (16.0f * sx, 0.0f),
                     juce::Justification::centredLeft,
                     false);
@@ -65,29 +66,88 @@ public:
         const int pitchOut = audioProcessor.getDefaultPitchOutputChannel();
         const int drumOut = audioProcessor.getDefaultDrumOutputChannel();
         const bool midiClick = audioProcessor.isMetronomeMidiClick();
+        const int metroCh = audioProcessor.getMetronomeChannel();
+        const bool metroEighths = audioProcessor.isMetronomeEighthsEnabled();
+        const int downNote = audioProcessor.getMetronomeDownbeatNote();
+        const int beatNote = audioProcessor.getMetronomeBeatNote();
+        const int downVel = audioProcessor.getMetronomeDownbeatVelocity();
+        const int beatVel = audioProcessor.getMetronomeBeatVelocity();
+        const int countInBars = audioProcessor.getMetronomeCountInBars();
+        const float pulse = juce::jlimit (0.0f, 1.0f, audioProcessor.getMetronomeBeatPulse());
 
         drawBox (g, ui.midiIn, "MIDI IN CH", inCh == 0 ? "ALL" : ("CH " + juce::String (inCh)), true, sx);
         drawBox (g, ui.pitchOut, "DEF PITCH OUT", "CH " + juce::String (pitchOut), false, sx);
         drawBox (g, ui.drumOut, "DEF DRUM OUT", "CH " + juce::String (drumOut), false, sx);
-        drawBox (g, ui.metroMidi, "METRO MIDI OUT", midiClick ? "ON (CH10)" : "OFF", midiClick, sx);
+        drawBox (g, ui.metroMidi, "METRO MIDI OUT",
+                 midiClick ? ("ON (CH " + juce::String (metroCh) + ")") : "OFF", midiClick, sx);
+
+        drawBox (g, ui.metroCh, "METRO CH", "CH " + juce::String (metroCh), true, sx);
+        drawBox (g, ui.metroGrid, "METRO GRID", metroEighths ? "1/8 NOTE" : "1/4 BEAT", metroEighths, sx);
+        drawBox (g, ui.metroAccentNote, "METRO ACCENT NOTE", formatNote (downNote), true, sx);
+        drawBox (g, ui.metroBeatNote, "METRO BEAT NOTE", formatNote (beatNote), false, sx);
+        drawBox (g, ui.metroAccentVel, "METRO ACCENT VEL", juce::String (downVel), false, sx);
+        drawBox (g, ui.metroBeatVel, "METRO BEAT VEL", juce::String (beatVel), false, sx);
+        drawBox (g, ui.metroCountIn, "METRO COUNT-IN",
+                 countInBars == 0 ? "OFF" : (juce::String (countInBars) + (countInBars == 1 ? " BAR" : " BARS")),
+                 countInBars > 0, sx);
+        drawBox (g, ui.metroPulse, "BEAT PULSE",
+                 juce::String (static_cast<int> (std::round (pulse * 100.0f))) + "%",
+                 pulse > 0.05f, sx);
 
         for (int i = 0; i < 4; ++i)
         {
+            const auto idx = static_cast<size_t> (i);
             const auto target = audioProcessor.getEncoderTarget (i);
+            const auto ccMode = audioProcessor.getEncoderCcMode (i);
             const auto learnParam = static_cast<NeostepX1AudioProcessor::MidiLearnableParam> (
                 static_cast<int> (NeostepX1AudioProcessor::MidiLearnableParam::Enc1) + i);
             const int cc = audioProcessor.getMidiCcMapping (learnParam);
             const bool learning = (audioProcessor.getActiveMidiLearnParam() == learnParam);
 
-            drawBox (g, ui.encTarget[static_cast<size_t> (i)],
+            drawBox (g, ui.encTarget[idx],
                      "ENC " + juce::String (i + 1) + " TARGET",
                      NeostepX1AudioProcessor::getEncoderTargetShortName (target),
                      target != NeostepX1AudioProcessor::EncoderTarget::Off, sx);
 
+            drawBox (g, ui.encCcMode[idx],
+                     "CC MODE",
+                     NeostepX1AudioProcessor::getEncoderCcModeShortName (ccMode),
+                     ccMode != NeostepX1AudioProcessor::EncoderCcMode::Absolute, sx);
+
             const juce::String ccLabel = learning ? "MOVE CC..."
                 : (cc >= 0 ? ("CC " + juce::String (cc)) : "LEARN");
-            drawBox (g, ui.encLearn[static_cast<size_t> (i)],
+            drawBox (g, ui.encLearn[idx],
                      "MIDI LEARN", ccLabel, learning || cc >= 0, sx);
+        }
+
+        struct TransportLearnEntry
+        {
+            const char* label;
+            NeostepX1AudioProcessor::MidiLearnableParam param;
+        };
+
+        const std::array<TransportLearnEntry, 9> transportEntries {{
+            { "PLAY / PAUSE", NeostepX1AudioProcessor::MidiLearnableParam::TransportPlayPause },
+            { "STOP",         NeostepX1AudioProcessor::MidiLearnableParam::TransportStop },
+            { "LOOP",         NeostepX1AudioProcessor::MidiLearnableParam::TransportLoop },
+            { "REC",          NeostepX1AudioProcessor::MidiLearnableParam::TransportRec },
+            { "TAP TEMPO",    NeostepX1AudioProcessor::MidiLearnableParam::TransportTap },
+            { "TEMPO +",      NeostepX1AudioProcessor::MidiLearnableParam::TempoInc },
+            { "TEMPO -",      NeostepX1AudioProcessor::MidiLearnableParam::TempoDec },
+            { "PRESET +",     NeostepX1AudioProcessor::MidiLearnableParam::PresetNext },
+            { "PRESET -",     NeostepX1AudioProcessor::MidiLearnableParam::PresetPrev }
+        }};
+
+        for (size_t t = 0; t < transportEntries.size(); ++t)
+        {
+            const auto& entry = transportEntries[t];
+            const int cc = audioProcessor.getMidiCcMapping (entry.param);
+            const bool learning = (audioProcessor.getActiveMidiLearnParam() == entry.param);
+            const juce::String val = learning ? "MOVE CC..."
+                : (cc >= 0 ? ("CC " + juce::String (cc)) : "LEARN");
+
+            drawBox (g, ui.transportLearn[t],
+                     entry.label, val, learning || cc >= 0, sx);
         }
 
         drawBox (g, ui.clearMappings, "MIDI MAPPINGS", "CLEAR ALL", false, sx);
@@ -130,7 +190,43 @@ public:
         }
         else if (ui.metroMidi.contains (e.position))
         {
-            audioProcessor.setMetronomeMidiClick (! audioProcessor.isMetronomeMidiClick());
+            const bool nextState = ! audioProcessor.isMetronomeMidiClick();
+            audioProcessor.setMetronomeMidiClick (nextState);
+            audioProcessor.setMetronomeEnabled (nextState);
+        }
+        else if (ui.metroCh.contains (e.position))
+        {
+            const int cur = audioProcessor.getMetronomeChannel() - 1;
+            audioProcessor.setMetronomeChannel (((cur + delta) % 16 + 16) % 16 + 1);
+        }
+        else if (ui.metroGrid.contains (e.position))
+        {
+            audioProcessor.setMetronomeEighthsEnabled (! audioProcessor.isMetronomeEighthsEnabled());
+        }
+        else if (ui.metroAccentNote.contains (e.position))
+        {
+            const int nextNote = juce::jlimit (0, 127, audioProcessor.getMetronomeDownbeatNote() + delta);
+            audioProcessor.setMetronomeNotes (nextNote, audioProcessor.getMetronomeBeatNote());
+        }
+        else if (ui.metroBeatNote.contains (e.position))
+        {
+            const int nextNote = juce::jlimit (0, 127, audioProcessor.getMetronomeBeatNote() + delta);
+            audioProcessor.setMetronomeNotes (audioProcessor.getMetronomeDownbeatNote(), nextNote);
+        }
+        else if (ui.metroAccentVel.contains (e.position))
+        {
+            const int nextVel = juce::jlimit (1, 127, audioProcessor.getMetronomeDownbeatVelocity() + delta * 5);
+            audioProcessor.setMetronomeVelocities (nextVel, audioProcessor.getMetronomeBeatVelocity());
+        }
+        else if (ui.metroBeatVel.contains (e.position))
+        {
+            const int nextVel = juce::jlimit (1, 127, audioProcessor.getMetronomeBeatVelocity() + delta * 5);
+            audioProcessor.setMetronomeVelocities (audioProcessor.getMetronomeDownbeatVelocity(), nextVel);
+        }
+        else if (ui.metroCountIn.contains (e.position))
+        {
+            const int nextBars = ((audioProcessor.getMetronomeCountInBars() + delta) % 3 + 3) % 3;
+            audioProcessor.setMetronomeCountInBars (nextBars);
         }
         else if (ui.clearMappings.contains (e.position))
         {
@@ -143,6 +239,7 @@ public:
         }
         else
         {
+            bool handled = false;
             for (int i = 0; i < 4; ++i)
             {
                 const auto idx = static_cast<size_t> (i);
@@ -152,6 +249,13 @@ public:
                 if (ui.encTarget[idx].contains (e.position))
                 {
                     audioProcessor.cycleEncoderTarget (i, delta);
+                    handled = true;
+                    break;
+                }
+                if (ui.encCcMode[idx].contains (e.position))
+                {
+                    audioProcessor.cycleEncoderCcMode (i, delta);
+                    handled = true;
                     break;
                 }
                 if (ui.encLearn[idx].contains (e.position))
@@ -162,7 +266,38 @@ public:
                         audioProcessor.cancelMidiLearn();
                     else
                         audioProcessor.startMidiLearn (learnParam);
+                    handled = true;
                     break;
+                }
+            }
+
+            if (! handled)
+            {
+                const std::array<NeostepX1AudioProcessor::MidiLearnableParam, 9> transportParams {{
+                    NeostepX1AudioProcessor::MidiLearnableParam::TransportPlayPause,
+                    NeostepX1AudioProcessor::MidiLearnableParam::TransportStop,
+                    NeostepX1AudioProcessor::MidiLearnableParam::TransportLoop,
+                    NeostepX1AudioProcessor::MidiLearnableParam::TransportRec,
+                    NeostepX1AudioProcessor::MidiLearnableParam::TransportTap,
+                    NeostepX1AudioProcessor::MidiLearnableParam::TempoInc,
+                    NeostepX1AudioProcessor::MidiLearnableParam::TempoDec,
+                    NeostepX1AudioProcessor::MidiLearnableParam::PresetNext,
+                    NeostepX1AudioProcessor::MidiLearnableParam::PresetPrev
+                }};
+
+                for (size_t t = 0; t < transportParams.size(); ++t)
+                {
+                    if (ui.transportLearn[t].contains (e.position))
+                    {
+                        const auto param = transportParams[t];
+                        if (e.mods.isPopupMenu())
+                            audioProcessor.setMidiCcMapping (param, -1);
+                        else if (audioProcessor.getActiveMidiLearnParam() == param)
+                            audioProcessor.cancelMidiLearn();
+                        else
+                            audioProcessor.startMidiLearn (param);
+                        break;
+                    }
                 }
             }
         }
@@ -177,11 +312,31 @@ private:
         juce::Rectangle<float> pitchOut;
         juce::Rectangle<float> drumOut;
         juce::Rectangle<float> metroMidi;
+        juce::Rectangle<float> metroCh;
+        juce::Rectangle<float> metroGrid;
+        juce::Rectangle<float> metroAccentNote;
+        juce::Rectangle<float> metroBeatNote;
+        juce::Rectangle<float> metroAccentVel;
+        juce::Rectangle<float> metroBeatVel;
+        juce::Rectangle<float> metroCountIn;
+        juce::Rectangle<float> metroPulse;
         std::array<juce::Rectangle<float>, 4> encTarget;
+        std::array<juce::Rectangle<float>, 4> encCcMode;
         std::array<juce::Rectangle<float>, 4> encLearn;
+        std::array<juce::Rectangle<float>, 9> transportLearn;
         juce::Rectangle<float> clearMappings;
         juce::Rectangle<float> closeBtn;
     };
+
+    static juce::String formatNote (int midiNote)
+    {
+        static const char* const noteNames[12] = {
+            "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
+        };
+        const int clamped = juce::jlimit (0, 127, midiNote);
+        const int octave = (clamped / 12) - 1;
+        return juce::String (noteNames[clamped % 12]) + juce::String (octave) + " (" + juce::String (clamped) + ")";
+    }
 
     juce::Rectangle<float> getModalRect (int w, int h) const noexcept
     {
@@ -191,21 +346,40 @@ private:
     UiRects getUiRects (int w, int h) const noexcept
     {
         UiRects r;
-        r.midiIn    = layout.scaleRect ({ 500.0f, 300.0f, 280.0f, 84.0f }, w, h);
-        r.pitchOut  = layout.scaleRect ({ 810.0f, 300.0f, 280.0f, 84.0f }, w, h);
-        r.drumOut   = layout.scaleRect ({ 1120.0f, 300.0f, 280.0f, 84.0f }, w, h);
-        r.metroMidi = layout.scaleRect ({ 1430.0f, 300.0f, 320.0f, 84.0f }, w, h);
+        r.midiIn    = layout.scaleRect ({ 500.0f, 292.0f, 280.0f, 80.0f }, w, h);
+        r.pitchOut  = layout.scaleRect ({ 810.0f, 292.0f, 280.0f, 80.0f }, w, h);
+        r.drumOut   = layout.scaleRect ({ 1120.0f, 292.0f, 280.0f, 80.0f }, w, h);
+        r.metroMidi = layout.scaleRect ({ 1430.0f, 292.0f, 320.0f, 80.0f }, w, h);
+
+        r.metroCh         = layout.scaleRect ({ 1480.0f, 415.0f, 360.0f, 80.0f }, w, h);
+        r.metroGrid       = layout.scaleRect ({ 1860.0f, 415.0f, 380.0f, 80.0f }, w, h);
+        r.metroAccentNote = layout.scaleRect ({ 1480.0f, 517.0f, 360.0f, 80.0f }, w, h);
+        r.metroBeatNote   = layout.scaleRect ({ 1860.0f, 517.0f, 380.0f, 80.0f }, w, h);
+        r.metroAccentVel  = layout.scaleRect ({ 1480.0f, 619.0f, 360.0f, 80.0f }, w, h);
+        r.metroBeatVel    = layout.scaleRect ({ 1860.0f, 619.0f, 380.0f, 80.0f }, w, h);
+        r.metroCountIn    = layout.scaleRect ({ 1480.0f, 721.0f, 360.0f, 80.0f }, w, h);
+        r.metroPulse      = layout.scaleRect ({ 1860.0f, 721.0f, 380.0f, 80.0f }, w, h);
 
         for (int i = 0; i < 4; ++i)
         {
             const auto idx = static_cast<size_t> (i);
-            const float y = 450.0f + static_cast<float> (i) * 115.0f;
-            r.encTarget[idx] = layout.scaleRect ({ 500.0f, y, 420.0f, 84.0f }, w, h);
-            r.encLearn[idx]  = layout.scaleRect ({ 950.0f, y, 320.0f, 84.0f }, w, h);
+            const float y = 415.0f + static_cast<float> (i) * 102.0f;
+            r.encTarget[idx] = layout.scaleRect ({ 500.0f, y, 360.0f, 80.0f }, w, h);
+            r.encCcMode[idx] = layout.scaleRect ({ 880.0f, y, 280.0f, 80.0f }, w, h);
+            r.encLearn[idx]  = layout.scaleRect ({ 1180.0f, y, 260.0f, 80.0f }, w, h);
         }
 
-        r.clearMappings = layout.scaleRect ({ 500.0f, 1140.0f, 340.0f, 84.0f }, w, h);
-        r.closeBtn      = layout.scaleRect ({ 1940.0f, 1140.0f, 300.0f, 84.0f }, w, h);
+        for (size_t t = 0; t < r.transportLearn.size(); ++t)
+        {
+            const float col = static_cast<float> (t % 3);
+            const float row = static_cast<float> (t / 3);
+            const float x = 500.0f + col * 340.0f;
+            const float y = 850.0f + row * 102.0f;
+            r.transportLearn[t] = layout.scaleRect ({ x, y, 315.0f, 80.0f }, w, h);
+        }
+
+        r.clearMappings = layout.scaleRect ({ 500.0f, 1175.0f, 340.0f, 84.0f }, w, h);
+        r.closeBtn      = layout.scaleRect ({ 1940.0f, 1175.0f, 300.0f, 84.0f }, w, h);
         return r;
     }
 
