@@ -264,6 +264,72 @@ private:
         };
     }
 
+    void drawKnobOverlay (juce::Graphics& g,
+                          juce::Rectangle<float> rect,
+                          float normValue,
+                          bool active,
+                          juce::Colour accentCol,
+                          const juce::String& label,
+                          float sx,
+                          int numSteps) const
+    {
+        float clamped = juce::jlimit (0.0f, 1.0f, normValue);
+
+        if (numSteps > 1)
+        {
+            const float maxStep = static_cast<float> (numSteps - 1);
+            const float stepIdx = std::round (clamped * maxStep);
+            clamped = stepIdx / maxStep;
+        }
+
+        const float stroke = juce::jmax (2.5f, 4.2f * sx);
+        const auto arcBounds = rect.reduced (stroke * 2.0f);
+        const float startAngle = juce::MathConstants<float>::pi * 1.2f;
+        const float endAngle   = juce::MathConstants<float>::pi * 2.8f;
+        const float valAngle   = startAngle + (endAngle - startAngle) * clamped;
+
+        juce::Path bgArc;
+        bgArc.addCentredArc (arcBounds.getCentreX(), arcBounds.getCentreY(),
+                             arcBounds.getWidth() * 0.5f, arcBounds.getHeight() * 0.5f,
+                             0.0f, startAngle, endAngle, true);
+        g.setColour (juce::Colour (0x33ffffff));
+        g.strokePath (bgArc, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+        if (numSteps > 1)
+        {
+            const float cx = arcBounds.getCentreX();
+            const float cy = arcBounds.getCentreY();
+            const float outerR = juce::jmin (arcBounds.getWidth(), arcBounds.getHeight()) * 0.5f + stroke * 0.55f;
+            const float tickLen = juce::jmax (2.0f, 3.2f * sx);
+
+            g.setColour (juce::Colour (0x55ffffff));
+            for (int i = 0; i < numSteps; ++i)
+            {
+                const float t = static_cast<float> (i) / static_cast<float> (numSteps - 1);
+                const float ang = startAngle + t * (endAngle - startAngle);
+                const float x1 = cx + std::sin (ang) * outerR;
+                const float y1 = cy - std::cos (ang) * outerR;
+                const float x2 = cx + std::sin (ang) * (outerR + tickLen);
+                const float y2 = cy - std::cos (ang) * (outerR + tickLen);
+                g.drawLine (x1, y1, x2, y2, juce::jmax (1.0f, 1.2f * sx));
+            }
+        }
+
+        if (clamped > 0.001f)
+        {
+            juce::Path valArc;
+            valArc.addCentredArc (arcBounds.getCentreX(), arcBounds.getCentreY(),
+                                  arcBounds.getWidth() * 0.5f, arcBounds.getHeight() * 0.5f,
+                                  0.0f, startAngle, valAngle, true);
+            g.setColour (active ? accentCol : juce::Colour (0x88ffffff));
+            g.strokePath (valArc, juce::PathStrokeType (stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        g.setColour (active ? juce::Colours::white : juce::Colour (0xddffffff));
+        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (12.0f, 19.0f * sx)));
+        g.drawText (label, rect, juce::Justification::centred, false);
+    }
+
     void paintLfo (juce::Graphics& g,
                    int trackIndex,
                    int lfoIndex,
@@ -329,14 +395,28 @@ private:
                     juce::Justification::topLeft,
                     false);
 
-        // Rate & Depth Werte im Reglerbereich
-        g.setColour (juce::Colours::white);
-        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (12.0f, 20.0f * sx)));
-        g.drawText (formatRate (rate), c.rate, juce::Justification::centred, false);
+        // Rate (rastet auf 8 Stufen ein) & Depth (stufenlos 0..100%)
+        const int rateIdx = findNearestRateIndex (rate);
+        const float rateNorm = static_cast<float> (rateIdx) / static_cast<float> (rateSteps.size() - 1);
+        drawKnobOverlay (g,
+                         c.rate,
+                         rateNorm,
+                         active,
+                         accentCol,
+                         formatRate (rate),
+                         sx,
+                         static_cast<int> (rateSteps.size()));
 
-        const int depthPct = static_cast<int> (std::round (depth * 100.0f));
-        g.setColour (depth > 0.001f ? accentCol : juce::Colours::white);
-        g.drawText (juce::String (depthPct) + "%", c.depth, juce::Justification::centred, false);
+        const float depthNorm = juce::jlimit (0.0f, 1.0f, depth);
+        const int depthPct = static_cast<int> (std::round (depthNorm * 100.0f));
+        drawKnobOverlay (g,
+                         c.depth,
+                         depthNorm,
+                         depthNorm > 0.001f,
+                         accentCol,
+                         juce::String (depthPct) + "%",
+                         sx,
+                         0);
 
         // DEST: nur Text (ohne Kasten, Rand oder Overlay)
         g.setColour (dest != NeostepX1AudioProcessor::LfoDestination::Off ? accentCol : juce::Colour (0xdde6edf3));

@@ -301,7 +301,6 @@ public:
                 }
             }
         }
-
         repaint();
     }
 
@@ -397,11 +396,11 @@ private:
 
         const float capH = rect.getHeight() * 0.38f;
         g.setColour (juce::Colour (0x99ffffff));
-        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (10.0f, 14.0f * sx)));
+        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (14.0f, 18.0f * sx)));
         g.drawText (caption, rect.withHeight (capH), juce::Justification::centred, false);
 
         g.setColour (juce::Colours::white);
-        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (13.0f, 21.0f * sx)));
+        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (15.0f, 22.0f * sx)));
         g.drawText (value, rect.withTrimmedTop (capH * 0.85f), juce::Justification::centred, false);
     }
 
