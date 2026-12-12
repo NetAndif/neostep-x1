@@ -4,23 +4,26 @@ Open Source VST3 / AU / Standalone MIDI-Step-Sequencer
 
 <img width="1914" height="1098" alt="NeostepX1_Screenshot" src="https://github.com/user-attachments/assets/86c6fa34-0775-4ca8-860b-2adafb558c5e" />
 <br/><br/>
-Neostep X1 is a 4-track, 32-step MIDI sequencer plugin designed for fast, hands-on pattern creation and live modulation[cite: 2, 3]. Built with JUCE, it combines a multi-track step grid with dual per-track LFOs, macro controls, and a synchronized transport and settings workflow[cite: 2, 3].
+Neostep X1 is a 4-track, 32-step MIDI sequencer plugin designed for fast, hands-on pattern creation and live modulation. Built with JUCE, it combines a multi-track step grid with dual per-track LFOs, macro controls, probability features and a synchronized transport and settings workflow.
 
 ---
 
 ## Key Features
 
 ### Multi-Track Step Sequencer & Transport
-* **4-Track / 32-Step Architecture:** Sequence up to four independent tracks with per-track step state, pitch, velocity, and gate scaling[cite: 3].
+* **4-Track / 32-Step Architecture:** Sequence up to four independent tracks with per-track step state, pitch, velocity, and gate scaling.
 * **Synchronized Transport & Metronome:** Unified transport state with a three-state metronome (`OFF`, `COUNT-IN`, `ON`) synchronized between the top bar and settings overlay.
 
-### Dual Per-Track LFOs & Macro Controls
-* **Two LFOs per Track:** Selectable waveforms (`SIN`, `TRI`, `SAW`, `SQR`, `RND`), stepped tempo-synced rate divisions (`8B` down to `1/8`), depth control, and routable destinations (`PITCH`, `VEL`, `GATE`, `CC1`, `CC2`) with live waveform and phase feedback[cite: 2].
-* **Macro Knobs:** Quick-access bipolar and unipolar controls for pitch offset (`st`), velocity offset, and gate scaling with visual arc feedback and double-click reset[cite: 3].
+### Dual Per-Track LFOs, Macro Controls & Probability Controls
+* **Two LFOs per Track:** Selectable waveforms (`SIN`, `TRI`, `SAW`, `SQR`, `RND`), stepped tempo-synced rate divisions (`8B` down to `1/8`), depth control, and routable destinations (`PITCH`, `VEL`, `GATE`, `CC1`, `CC2`) with live waveform and phase feedback.
+* **Macro Knobs:** Quick-access bipolar and unipolar controls for pitch offset (`st`), velocity offset, and gate scaling with visual arc feedback and double-click reset.
+* **Probability Knobs:** Directly control the amount of random variations for Trigger, Velocity, Gate and Octave per Track.
 
 ### Preset Management, MIDI & Scalable UI
 * **Presets & Settings Overlay:** Dedicated settings overlay for MIDI/CC configuration and clear visual state feedback.
-* **Responsive Overlay UI:** High-DPI / scalable vector and overlay rendering tailored to different window sizes[cite: 2, 3].
+* **Responsive Overlay UI:** High-DPI / scalable vector and overlay rendering tailored to different window sizes.
+* **Global MIDI-Learn and Assignment for frequently used functions / controls.
+* **4 assignable Encoders, supporting absolute and relative Modes. 
 
 ---
 
