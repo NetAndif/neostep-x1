@@ -22,8 +22,8 @@ Neostep X1 is a 4-track, 32-step MIDI sequencer plugin designed for fast, hands-
 ### Preset Management, MIDI & Scalable UI
 * **Presets & Settings Overlay:** Dedicated settings overlay for MIDI/CC configuration and clear visual state feedback.
 * **Responsive Overlay UI:** High-DPI / scalable vector and overlay rendering tailored to different window sizes.
-* **Global MIDI-Learn and Assignment for frequently used functions / controls.
-* **4 assignable Encoders, supporting absolute and relative Modes. 
+* **Global MIDI-Learn and Assignment:** Map frequently used functions to your controller.
+* **4 extra Encoders:** Freely assignable with direct GUI access. Support absolute and relative Modes. 
 
 ---
 
