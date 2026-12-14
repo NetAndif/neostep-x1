@@ -136,3 +136,10 @@ Copy the build outputs from `build\NeostepX1_artefacts\Release\`:
 * **Standalone App:** Copy `NeostepX1.exe` to any folder of your choice (e.g., `C:\Program Files\NeostepX1\`)
 
 *(Note: If Windows Defender SmartScreen displays a warning on unsigned standalone builds, click **More info → Run anyway**.)*
+
+## License
+
+This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0-or-later)** – see the [LICENSE](LICENSE) file for details.
+
+Built with [JUCE](https://juce.com) (licensed under AGPLv3).
+
