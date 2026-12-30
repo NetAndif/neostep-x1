@@ -2,6 +2,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <cmath>
+#include <functional>
+#include <utility>
 #include "NeostepLayout.h"
 #include "NeostepLookAndFeel.h"
 #include "../PluginProcessor.h"
@@ -21,15 +23,22 @@ public:
     {
         const bool open = audioProcessor.isSettingsOverlayOpen();
         const auto rev = audioProcessor.getStateRevision();
-        if (open != lastOpen || rev != lastRev)
+        const float curScale = getUiScale ? getUiScale() : 0.5f;
+        const bool scaleChanged = std::abs (curScale - lastUiScale) > 0.001f;
+
+        if (open != lastOpen || rev != lastRev || (open && scaleChanged))
         {
             lastOpen = open;
             lastRev = rev;
+            lastUiScale = curScale;
             setVisible (open);
             if (open)
                 repaint();
         }
     }
+
+    std::function<float()> getUiScale;
+    std::function<void (float)> onUiScaleChanged;
 
     bool hitTest (int, int) override
     {
@@ -151,6 +160,10 @@ public:
         }
 
         drawBox (g, ui.clearMappings, "MIDI MAPPINGS", "CLEAR ALL", false, sx);
+
+        const float curScale = getUiScale ? getUiScale() : 1.0f;
+        drawUiScaleBox (g, ui.uiScale, curScale, sx);
+
         drawBox (g, ui.closeBtn, "WINDOW", "CLOSE", true, sx);
     }
 
@@ -231,6 +244,33 @@ public:
         else if (ui.clearMappings.contains (e.position))
         {
             audioProcessor.clearAllMidiMappings();
+        }
+        else if (ui.uiScale.contains (e.position))
+        {
+            if (onUiScaleChanged)
+            {
+                const auto [minusBtn, plusBtn] = getUiScaleButtons (ui.uiScale);
+                int stepDelta = 0;
+                if (minusBtn.contains (e.position))
+                    stepDelta = -1;
+                else if (plusBtn.contains (e.position))
+                    stepDelta = 1;
+                else
+                    stepDelta = e.mods.isPopupMenu() ? -1 : 1;
+
+                const float curScale = getUiScale ? getUiScale() : 0.5f;
+                int idx = 2; // 1.00f
+                float best = 999.0f;
+                for (size_t i = 0; i < uiScaleSteps.size(); ++i)
+                {
+                    const float d = std::abs (uiScaleSteps[i] - curScale);
+                    if (d < best) { best = d; idx = static_cast<int> (i); }
+                }
+
+                const int maxIdx = static_cast<int> (uiScaleSteps.size()) - 1;
+                const int nextIdx = juce::jlimit (0, maxIdx, idx + stepDelta);
+                onUiScaleChanged (uiScaleSteps[static_cast<size_t> (nextIdx)]);
+            }
         }
         else if (ui.closeBtn.contains (e.position))
         {
@@ -324,8 +364,18 @@ private:
         std::array<juce::Rectangle<float>, 4> encLearn;
         std::array<juce::Rectangle<float>, 9> transportLearn;
         juce::Rectangle<float> clearMappings;
+        juce::Rectangle<float> uiScale;
         juce::Rectangle<float> closeBtn;
     };
+
+    static constexpr std::array<float, 6> uiScaleSteps { 0.20f, 0.32f, 0.45f, 0.58f, 0.70f, 0.82f };
+
+    static std::pair<juce::Rectangle<float>, juce::Rectangle<float>> getUiScaleButtons (const juce::Rectangle<float>& box) noexcept
+    {
+        const float btnW = juce::jmax (36.0f, box.getWidth() * 0.22f);
+        auto lower = box.withTrimmedTop (box.getHeight() * 0.36f).reduced (4.0f, 3.0f);
+        return { lower.removeFromLeft (btnW), lower.removeFromRight (btnW) };
+    }
 
     static juce::String formatNote (int midiNote)
     {
@@ -378,8 +428,44 @@ private:
         }
 
         r.clearMappings = layout.scaleRect ({ 500.0f, 1175.0f, 340.0f, 84.0f }, w, h);
+        r.uiScale       = layout.scaleRect ({ 1560.0f, 1175.0f, 340.0f, 84.0f }, w, h);
         r.closeBtn      = layout.scaleRect ({ 1940.0f, 1175.0f, 300.0f, 84.0f }, w, h);
         return r;
+    }
+
+    void drawUiScaleBox (juce::Graphics& g,
+                         juce::Rectangle<float> rect,
+                         float curScale,
+                         float sx) const
+    {
+        const bool highlight = std::abs (curScale - 0.5f) > 0.01f;
+        g.setColour (highlight ? juce::Colour (0x2400d4ff) : juce::Colour (0xff121a27));
+        g.fillRoundedRectangle (rect, 5.0f);
+        g.setColour (highlight ? juce::Colour (0xff00d4ff) : juce::Colour (0x33ffffff));
+        g.drawRoundedRectangle (rect, 5.0f, highlight ? 1.5f : 1.0f);
+
+        const float capH = rect.getHeight() * 0.36f;
+        g.setColour (juce::Colour (0x99ffffff));
+        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (14.0f, 18.0f * sx)));
+        g.drawText ("UI SCALE", rect.withHeight (capH), juce::Justification::centred, false);
+
+        const auto [minusBtn, plusBtn] = getUiScaleButtons (rect);
+
+        g.setColour (juce::Colour (0x22ffffff));
+        g.fillRoundedRectangle (minusBtn, 4.0f);
+        g.fillRoundedRectangle (plusBtn, 4.0f);
+
+        g.setColour (juce::Colours::white);
+        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (16.0f, 24.0f * sx)));
+        g.drawText ("-", minusBtn, juce::Justification::centred, false);
+        g.drawText ("+", plusBtn, juce::Justification::centred, false);
+
+        const int scalePct = static_cast<int> (std::round (curScale * 100.0f));
+        const auto valueArea = rect.withTrimmedTop (capH * 0.85f)
+                                   .withTrimmedLeft (minusBtn.getWidth() + 6.0f)
+                                   .withTrimmedRight (plusBtn.getWidth() + 6.0f);
+        g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (15.0f, 22.0f * sx)));
+        g.drawText (juce::String (scalePct) + "%", valueArea, juce::Justification::centred, false);
     }
 
     void drawBox (juce::Graphics& g,
@@ -410,6 +496,7 @@ private:
 
     bool lastOpen = false;
     uint64_t lastRev = 0;
+    float lastUiScale = 1.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SettingsOverlay)
 };

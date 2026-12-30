@@ -38,6 +38,8 @@ public:
     juce::File getFactoryFolder() const { return factoryDir; }
     juce::File getUserFolder() const { return userDir; }
 
+    juce::File getGlobalMidiMappingsFile() const noexcept { return globalMidiFile; }
+
     std::function<void()> onPresetsChanged;
 
 private:

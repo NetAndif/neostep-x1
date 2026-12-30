@@ -13,6 +13,7 @@
 #include "UI/HeaderOverlay.h"
 #include "UI/EncodersOverlay.h"
 #include "UI/SettingsOverlay.h"
+#include "UI/AboutOverlay.h"
 
 class NeostepX1AudioProcessorEditor : public juce::AudioProcessorEditor,
                                       private juce::Timer
@@ -40,6 +41,7 @@ private:
     EncodersOverlay encodersOverlay;
     SettingsOverlay settingsOverlay;
     juce::Image backgroundImage;
+    AboutOverlay aboutOverlay { layout, lookAndFeel };
 
     uint64_t lastSyncedRevision = 0;
     int blinkTicks = 0;

@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "PresetManager.h"
+#include "UI/UiScaleStore.h"
 #include <cmath>
 
 namespace
@@ -235,6 +237,16 @@ namespace
     }
 }
 
+float NeostepX1AudioProcessor::getSharedUiScale()
+{
+    return UiScaleStore::current();
+}
+
+void NeostepX1AudioProcessor::setSharedUiScale (float newScale)
+{
+    UiScaleStore::save (newScale);
+}
+
 NeostepX1AudioProcessor::NeostepX1AudioProcessor()
 #ifndef JucePlugin_PreferredChannelConfigurations
      : AudioProcessor (BusesProperties()
@@ -362,9 +374,10 @@ NeostepX1AudioProcessor::NeostepX1AudioProcessor()
 
     for (auto& cc : midiCcMappings)
         cc.store (-1, std::memory_order_relaxed);
-
+    
     presetManager.onPresetsChanged = [this] { bumpStateRevision(); };
     presetManager.initialiseFoldersAndScan();
+    UiScaleStore::loadOnce (presetManager.getGlobalMidiMappingsFile());
 }
 
 NeostepX1AudioProcessor::~NeostepX1AudioProcessor() = default;

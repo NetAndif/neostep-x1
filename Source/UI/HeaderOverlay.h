@@ -3,6 +3,7 @@
 #include "NeostepLayout.h"
 #include "NeostepLookAndFeel.h"
 #include "PresetLcdDisplay.h"
+#include "UiCursorHelper.h"
 #include "../PluginProcessor.h"
 
 class HeaderOverlay : public juce::Component
@@ -17,6 +18,7 @@ public:
           presetLcd (lookAndFeelRef)
     {
         setInterceptsMouseClicks (true, true);
+        presetLcd.setMouseCursor (juce::MouseCursor::PointingHandCursor);
 
         addAndMakeVisible (presetLcd);
 
@@ -42,6 +44,8 @@ public:
             showPresetContextMenu();
         };
     }
+
+    std::function<void()> onAboutRequested;
 
     void refreshFromProcessor()
     {
@@ -82,6 +86,7 @@ public:
         return layout.scaleRect (layout.metroButton, w, h).contains (pt)
             || layout.scaleRect (layout.midiThruButton, w, h).contains (pt)
             || layout.scaleRect (layout.settingsButton, w, h).contains (pt)
+            || layout.scaleRect (layout.titleBox, w, h).contains (pt)
             || layout.scaleRect (layout.presetButton, w, h).contains (pt)
             || presetLcd.getBounds().contains (x, y);
     }
@@ -154,7 +159,6 @@ public:
 
             if (! metroFullOn && ! metroCountIn)
             {
-                // OFF -> COUNT-IN
                 const int bars = audioProcessor.getMetronomeCountInBars() > 0
                     ? audioProcessor.getMetronomeCountInBars()
                     : 1;
@@ -164,14 +168,12 @@ public:
             }
             else if (metroCountIn)
             {
-                // COUNT-IN -> ON (dauerhaftes Metronom)
                 audioProcessor.setMetronomeCountInBars (0);
                 audioProcessor.setMetronomeEnabled (true);
                 audioProcessor.setMetronomeMidiClick (true);
             }
             else
             {
-                // ON -> OFF (komplett aus & Count-In zurücksetzen)
                 audioProcessor.setMetronomeCountInBars (0);
                 audioProcessor.setMetronomeEnabled (false);
                 audioProcessor.setMetronomeMidiClick (false);
@@ -187,6 +189,12 @@ public:
         {
             audioProcessor.toggleSettingsOverlayOpen();
             repaint();
+        }
+        else if (layout.scaleRect (layout.titleBox, getWidth(), getHeight()).contains (e.position))
+        {
+            if (onAboutRequested)
+                onAboutRequested();
+            return;
         }
         else if (layout.scaleRect (layout.presetButton, w, h).contains (e.position))
         {
@@ -206,6 +214,30 @@ public:
                 }
             }
         }
+    }
+
+    juce::MouseCursor getMouseCursor() override
+    {
+        const int w = getWidth();
+        const int h = getHeight();
+        if (w <= 0 || h <= 0)
+            return juce::MouseCursor::NormalCursor;
+
+        return UiCursorHelper::resolveCursor (
+            getMouseXYRelative().toFloat(),
+            {
+                layout.scaleRect (layout.titleBox,       w, h),
+                layout.scaleRect (layout.metroButton,    w, h),
+                layout.scaleRect (layout.midiThruButton, w, h),
+                layout.scaleRect (layout.settingsButton, w, h),
+                layout.scaleRect (layout.presetButton,   w, h),
+                presetLcd.getBounds().toFloat()
+            });
+    }
+
+    void mouseMove (const juce::MouseEvent&) override
+    {
+        setMouseCursor (getMouseCursor());
     }
 
 private:

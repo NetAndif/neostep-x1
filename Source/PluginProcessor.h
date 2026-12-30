@@ -12,6 +12,8 @@ public:
     static constexpr int numTracks = 4;
     static constexpr int numSteps  = 32;
     static constexpr int numLearnableParams = 25;
+    static float getSharedUiScale();
+    static void setSharedUiScale (float newScale);
 
     enum class TransportState
     {

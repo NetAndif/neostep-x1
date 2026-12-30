@@ -37,8 +37,10 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
     addAndMakeVisible (headerOverlay);
     addChildComponent (settingsOverlay);
     settingsOverlay.setVisible (audioProcessor.isSettingsOverlayOpen());
-
     stepGridOverlay.setSelectedTrack (audioProcessor.getSelectedTrack());
+
+    addAndMakeVisible (aboutOverlay);
+    aboutOverlay.setVisible (false);
 
     for (int t = 0; t < StepGridOverlay::numTracks; ++t)
     {
@@ -101,10 +103,40 @@ NeostepX1AudioProcessorEditor::NeostepX1AudioProcessorEditor (NeostepX1AudioProc
         parameterLanesOverlay.setGridViewState (mode, pageOffset);
     });
 
+    headerOverlay.onAboutRequested = [this]()
+    {
+        if (!settingsOverlay.isVisible())
+            aboutOverlay.show();
+    };
+
+    aboutOverlay.toFront (false);
+
+    settingsOverlay.getUiScale = []()
+    {
+        return NeostepX1AudioProcessor::getSharedUiScale();
+    };
+
+    settingsOverlay.onUiScaleChanged = [this] (float newScale)
+    {
+        const float clamped = juce::jlimit (0.5f, 1.75f, newScale);
+        NeostepX1AudioProcessor::setSharedUiScale (clamped);
+
+        const int targetW = static_cast<int> (std::round (NeostepLayout::baseWidth * clamped));
+        const int targetH = static_cast<int> (std::round (NeostepLayout::baseHeight * clamped));
+        setSize (targetW, targetH);
+    };
+
     setResizable (true, true);
-    setResizeLimits (688, 384, baseWidth * 2, baseHeight * 2);
-    getConstrainer()->setFixedAspectRatio (static_cast<double> (baseWidth) / static_cast<double> (baseHeight));
-    setSize (1376, 768);
+    const int minW = static_cast<int> (std::round (NeostepLayout::baseWidth * 0.5f));
+    const int minH = static_cast<int> (std::round (NeostepLayout::baseHeight * 0.5f));
+    const int maxW = static_cast<int> (std::round (NeostepLayout::baseWidth * 1.75f));
+    const int maxH = static_cast<int> (std::round (NeostepLayout::baseHeight * 1.75f));
+    setResizeLimits (minW, minH, maxW, maxH);
+    getConstrainer()->setFixedAspectRatio (static_cast<double> (NeostepLayout::baseWidth) / static_cast<double> (NeostepLayout::baseHeight));
+
+    const float initialScale = juce::jlimit (0.5f, 1.75f, NeostepX1AudioProcessor::getSharedUiScale());
+    setSize (static_cast<int> (std::round (NeostepLayout::baseWidth * initialScale)),
+             static_cast<int> (std::round (NeostepLayout::baseHeight * initialScale)));
 
     startTimerHz (30);
 }
@@ -138,6 +170,8 @@ void NeostepX1AudioProcessorEditor::resized()
     transportOverlay.setBounds (bounds);
     headerOverlay.setBounds (bounds);
     settingsOverlay.setBounds (bounds);
+    aboutOverlay.setBounds (bounds);
+    aboutOverlay.toFront (false);
 }
 
 void NeostepX1AudioProcessorEditor::timerCallback()

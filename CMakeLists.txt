@@ -103,6 +103,8 @@ target_sources(NeostepX1
         Source/UI/EncodersOverlay.h
         Source/UI/HeaderOverlay.h
         Source/UI/SettingsOverlay.h
+        Source/UI/AboutOverlay.h
+        Source/UI/UiScaleStore.h
         Source/PresetManager.cpp
 )
 

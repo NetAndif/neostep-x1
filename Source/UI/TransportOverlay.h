@@ -4,6 +4,7 @@
 #include "NeostepLayout.h"
 #include "NeostepLookAndFeel.h"
 #include "TransportIcons.h"
+#include "UiCursorHelper.h"
 #include "../PluginProcessor.h"
 
 class TransportOverlay : public juce::Component
@@ -58,7 +59,7 @@ public:
             lastRecMode = recMode;
             repaint();
         }
-		if (clrFlashTicks > 0) { --clrFlashTicks; repaint(); }
+        if (clrFlashTicks > 0) { --clrFlashTicks; repaint(); }
     }
 
     void resized() override
@@ -147,7 +148,6 @@ public:
             g.drawRoundedRectangle (recRect.reduced (2.0f * sx), 6.0f * sx, 1.5f * sx);
         }
 
-        // RECORDING MODE (STEP | LIVE | DUB) & CLR — nur Beschriftungsfarbe schalten
         const auto activeRecMode = audioProcessor.getRecordMode();
         g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (10.0f, 24.0f * sy)));
 
@@ -168,7 +168,6 @@ public:
         g.setColour (clrFlashTicks > 0 ? amberCol : idleCol);
         g.drawText ("CLR", clrRect, juce::Justification::centred, false);
 
-        // Tempo-Anzeige (ausblenden, solange das Eingabefeld offen ist)
         if (bpmEditor == nullptr)
         {
             g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (11.0f, 32.0f * sy)));
@@ -182,12 +181,10 @@ public:
             }
         }
 
-        // TAP
         g.setFont (lookAndFeel.getRajdhaniFont (juce::jmax (10.0f, 24.0f * sy)));
         g.setColour (whiteCol);
         g.drawText ("TAP", tapRect, juce::Justification::centred, false);
 
-        // HOST | INT auf einem Button
         const auto leftHalf  = syncRect.removeFromLeft (syncRect.getWidth() * 0.5f);
         const auto rightHalf = syncRect;
 
@@ -270,6 +267,45 @@ public:
             audioProcessor.toggleHostSync();
             repaint();
         }
+    }
+
+    juce::MouseCursor getCursorForPosition (const juce::Point<float>& pos) const
+    {
+        if (bpmEditor != nullptr && bpmEditor->isVisible())
+            return juce::MouseCursor::NormalCursor;
+
+        const int w = getWidth();
+        const int h = getHeight();
+        if (w <= 0 || h <= 0)
+            return juce::MouseCursor::NormalCursor;
+
+        return UiCursorHelper::resolveCursor (
+            pos,
+            {
+                layout.scaleRect (layout.playButton,    w, h),
+                layout.scaleRect (layout.stopButton,    w, h),
+                layout.scaleRect (layout.pausButton,    w, h),
+                layout.scaleRect (layout.recButton,     w, h),
+                layout.scaleRect (layout.recStepButton, w, h),
+                layout.scaleRect (layout.recLiveButton, w, h),
+                layout.scaleRect (layout.recDubButton,  w, h),
+                layout.scaleRect (layout.recOvwrButton, w, h),
+                layout.scaleRect (layout.tapButton,     w, h),
+                layout.scaleRect (layout.syncButton,    w, h)
+            },
+            {
+                layout.scaleRect (layout.bpmBox,        w, h)
+            });
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setMouseCursor (getCursorForPosition (e.position));
+    }
+
+    juce::MouseCursor getMouseCursor() override
+    {
+        return getCursorForPosition (getMouseXYRelative().toFloat());
     }
 
     void mouseDrag (const juce::MouseEvent& event) override
